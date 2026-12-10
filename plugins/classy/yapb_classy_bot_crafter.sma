@@ -1,0 +1,1553 @@
+#include <amxmodx>
+#include <amxmisc>
+#define PLUGIN  "YaPB Classy Player"
+#define VERSION "2.2"
+#define AUTHOR  "Codex"
+#define MAX_SKINS 450
+#define TRADE_OFFER_COOLDOWN 600
+#define GIFT_COOLDOWN 86400
+#define RAFFLE_COOLDOWN 3600
+#define DUSTBIN_COOLDOWN 3600
+#define CONTRACT_COOLDOWN 86400
+#define JACKPOT_COOLDOWN 86400
+#define TASK_BOT_INIT 7300
+#define TASK_BOT_CRAFT 7600
+#define TASK_BOT_TRADE_REPLY 8100
+
+native force_user_login(id);
+native get_user_scraps(id);
+native get_user_cases(id);
+native get_user_keys(id);
+native get_user_money(id);
+native set_user_money(id, amount);
+native get_user_skins(id, skinid);
+native getWeaponSkinId(id, weaponid);
+native is_user_logged(id);
+
+new g_ClassyPlugin = -1;
+new g_MainHandler = -1;
+new g_CraftHandler = -1;
+new g_GamesHandler = -1;
+new g_RouletteHandler = -1;
+new g_CFMainHandler = -1;
+new g_CFPlayerHandler = -1;
+new g_CFItemHandler = -1;
+new g_JackpotHandler = -1;
+new g_JackpotItemHandler = -1;
+new g_RaffleHandler = -1;
+new g_MarketHandler = -1;
+new g_SellItemHandler = -1;
+new g_GiftHandler = -1;
+new g_GiftTargetHandler = -1;
+new g_GiftItemHandler = -1;
+new g_GiveawayHandler = -1;
+new g_DailyRewardHandler = -1;
+new g_DustbinHandler = -1;
+new g_DustbinItemHandler = -1;
+new g_TradeHandler = -1;
+new g_TradeTargetHandler = -1;
+new g_TradeItemHandler = -1;
+new g_TradeAcceptHandler = -1;
+new g_TradeDenyHandler = -1;
+new g_CFAcceptHandler = -1;
+new g_CFDenyHandler = -1;
+new g_CFConfirmHandler = -1;
+new g_UpgradeIntroHandler = -1;
+new g_UpgradeHandler = -1;
+new g_UpgradeConfirmHandler = -1;
+new g_ContractInfoHandler = -1;
+new g_ContractHandler = -1;
+new g_ContractConfirmHandler = -1;
+new g_WeaponsHandler = -1;
+new g_SkinHandler = -1;
+new g_SkinCount;
+new g_SkinWeapon[MAX_SKINS];
+new g_SkinCost[MAX_SKINS];
+new g_LastTradeOffer[33];
+new g_LastCoinflipOffer[33];
+new g_LastGift[33];
+new g_LastRaffleJoin[33];
+new g_LastDustbinUse[33];
+new g_BotListedSkin[33];
+new g_UpgradeConfirmPending[33];
+new g_ContractConfirmPending[33];
+new g_CFConfirmPending[33];
+new g_TradeReplyPending[33];
+new g_TradeReplyAttempts[33];
+new g_JackpotMenuShown[33];
+new g_JackpotAlreadyJoined[33];
+new g_DailyMenuShown[33];
+new g_MenuSequence[33];
+new g_LastContract[33];
+new g_LastUpgrade[33];
+new g_LastJackpotJoin[33];
+new g_OldInventory[33][MAX_SKINS];
+new g_CvarEnabled;
+new g_CvarInterval;
+new g_CvarTradeMaxCost;
+new g_CvarMarketMaxPrice;
+new g_CvarRouletteBet;
+new g_CvarDustbinMaxCost;
+new g_CvarContractMaxCost;
+new g_CvarDebug;
+new g_InitTries[33];
+new g_LastAction[33];
+new g_LastGlobalAction;
+new g_CvarMinGap;
+new g_CvarGlobalGap;
+
+public plugin_init()
+{
+    register_plugin(PLUGIN, VERSION, AUTHOR);
+    g_CvarEnabled = register_cvar("yb_classy_bot_activity", "1");
+    g_CvarInterval = register_cvar("yb_classy_bot_activity_interval", "60");
+    g_CvarTradeMaxCost = register_cvar("yb_classy_bot_trade_max_skin_cost", "50");
+    g_CvarMarketMaxPrice = register_cvar("yb_classy_bot_market_max_price", "100");
+    g_CvarRouletteBet = register_cvar("yb_classy_bot_roulette_bet", "100");
+    g_CvarDustbinMaxCost = register_cvar("yb_classy_bot_dustbin_max_skin_cost", "50");
+    g_CvarContractMaxCost = register_cvar("yb_classy_bot_contract_max_skin_cost", "100");
+    g_CvarDebug = register_cvar("yb_classy_bot_debug", "0");
+    // IP-NET 2.2: minim de secunde intre doua actiuni ale aceluiasi bot si intre actiunile oricaror doi boti
+    g_CvarMinGap = register_cvar("yb_classy_bot_min_gap", "240");
+    g_CvarGlobalGap = register_cvar("yb_classy_bot_global_gap", "8");
+    register_srvcmd("yb_classy_bot_status", "CmdBotStatus");
+    register_message(get_user_msgid("ShowMenu"), "OnShowMenu");
+}
+
+public plugin_cfg()
+{
+    g_ClassyPlugin = find_plugin_byfile("csgoclassy.amxx");
+    if (g_ClassyPlugin < 0)
+    {
+        log_amx("CSGO Classy core was not found; bot crafting is disabled.");
+        return;
+    }
+
+    g_MainHandler = get_func_id("main_menu_handler", g_ClassyPlugin);
+    g_CraftHandler = get_func_id("oc_craft_menu_handler", g_ClassyPlugin);
+    g_GamesHandler = get_func_id("games_menu_handler", g_ClassyPlugin);
+    g_RouletteHandler = get_func_id("roulette_menu_handler", g_ClassyPlugin);
+    g_CFMainHandler = get_func_id("cf_main_menu_handler", g_ClassyPlugin);
+    g_CFPlayerHandler = get_func_id("cf_menu_handler", g_ClassyPlugin);
+    g_CFItemHandler = get_func_id("cf_item_menu_handler", g_ClassyPlugin);
+    g_JackpotHandler = get_func_id("jackpot_menu_handler", g_ClassyPlugin);
+    g_JackpotItemHandler = get_func_id("jp_skins_menu_handler", g_ClassyPlugin);
+    g_RaffleHandler = get_func_id("tombola_menu_handler", g_ClassyPlugin);
+    g_MarketHandler = get_func_id("market_menu_handler", g_ClassyPlugin);
+    g_SellItemHandler = get_func_id("item_menu_handler", g_ClassyPlugin);
+    g_GiftHandler = get_func_id("gift_menu_handler", g_ClassyPlugin);
+    g_GiftTargetHandler = get_func_id("st_menu_handler", g_ClassyPlugin);
+    g_GiftItemHandler = get_func_id("si_menu_handler", g_ClassyPlugin);
+    g_GiveawayHandler = get_func_id("ga_handler", g_ClassyPlugin);
+    g_DailyRewardHandler = get_func_id("reward_handler", g_ClassyPlugin);
+    g_DustbinHandler = get_func_id("dustbin_menu_handler", g_ClassyPlugin);
+    g_DustbinItemHandler = get_func_id("db_skins_menu_handler", g_ClassyPlugin);
+    g_TradeHandler = get_func_id("trade_menu_handler", g_ClassyPlugin);
+    g_TradeTargetHandler = get_func_id("tst_menu_handler", g_ClassyPlugin);
+    g_TradeItemHandler = get_func_id("tsi_menu_handler", g_ClassyPlugin);
+    g_TradeAcceptHandler = get_func_id("clcmd_say_accept", g_ClassyPlugin);
+    g_TradeDenyHandler = get_func_id("clcmd_say_deny", g_ClassyPlugin);
+    g_CFAcceptHandler = get_func_id("clcmd_say_accept_cf", g_ClassyPlugin);
+    g_CFDenyHandler = get_func_id("clcmd_say_deny_cf", g_ClassyPlugin);
+    g_CFConfirmHandler = get_func_id("confirm_cf_handler", g_ClassyPlugin);
+    g_UpgradeIntroHandler = get_func_id("show_upgrade_handler", g_ClassyPlugin);
+    g_UpgradeHandler = get_func_id("upgrade_handler", g_ClassyPlugin);
+    g_UpgradeConfirmHandler = get_func_id("confirmationu_handler", g_ClassyPlugin);
+    g_ContractInfoHandler = get_func_id("ShowContractInfo_handler", g_ClassyPlugin);
+    g_ContractHandler = get_func_id("contract_handler", g_ClassyPlugin);
+    g_ContractConfirmHandler = get_func_id("confirmation_handler", g_ClassyPlugin);
+    g_WeaponsHandler = get_func_id("skins_handler", g_ClassyPlugin);
+    g_SkinHandler = get_func_id("skin_menu_handler", g_ClassyPlugin);
+
+    if (g_MainHandler < 0 || g_CraftHandler < 0 || g_GamesHandler < 0 || g_RouletteHandler < 0
+        || g_CFMainHandler < 0 || g_CFPlayerHandler < 0 || g_CFItemHandler < 0
+        || g_JackpotHandler < 0 || g_JackpotItemHandler < 0
+        || g_RaffleHandler < 0 || g_MarketHandler < 0 || g_SellItemHandler < 0
+        || g_GiftHandler < 0 || g_GiftTargetHandler < 0 || g_GiftItemHandler < 0 || g_GiveawayHandler < 0
+        || g_DailyRewardHandler < 0
+        || g_DustbinHandler < 0 || g_DustbinItemHandler < 0
+        || g_TradeHandler < 0 || g_TradeTargetHandler < 0 || g_TradeItemHandler < 0
+        || g_TradeAcceptHandler < 0
+        || g_TradeDenyHandler < 0 || g_CFAcceptHandler < 0 || g_CFDenyHandler < 0
+        || g_CFConfirmHandler < 0
+        || g_UpgradeIntroHandler < 0 || g_UpgradeHandler < 0 || g_UpgradeConfirmHandler < 0
+        || g_ContractInfoHandler < 0 || g_ContractHandler < 0 || g_ContractConfirmHandler < 0
+        || g_WeaponsHandler < 0 || g_SkinHandler < 0)
+    {
+        log_amx("Could not find Classy crafting/skin handlers; bot crafting is disabled.");
+        return;
+    }
+
+    LoadSkinWeaponIds();
+}
+
+public OnShowMenu(messageId, messageDest, id)
+{
+    if (id < 1 || id > 32 || !is_user_bot(id) || get_msg_args() < 4)
+    {
+        return PLUGIN_CONTINUE;
+    }
+
+    new menuText[512];
+    g_MenuSequence[id]++;
+    get_msg_arg_string(4, menuText, charsmax(menuText));
+    if (containi(menuText, "Do you confirm your Upgrade?") >= 0)
+    {
+        g_UpgradeConfirmPending[id] = 1;
+    }
+    else if (containi(menuText, "Do you confirm your Contract?") >= 0)
+    {
+        g_ContractConfirmPending[id] = 1;
+    }
+    else if (containi(menuText, "Do you confirm the Coinflip?") >= 0)
+    {
+        g_CFConfirmPending[id] = 1;
+    }
+    if (containi(menuText, "Jackpot") >= 0 && containi(menuText, "Join") >= 0)
+    {
+        g_JackpotMenuShown[id] = 1;
+    }
+    if (containi(menuText, "Already joined") >= 0)
+    {
+        g_JackpotAlreadyJoined[id] = 1;
+    }
+    if (containi(menuText, "Daily reward") >= 0 && containi(menuText, "Money") >= 0
+        && containi(menuText, "Cases") >= 0 && containi(menuText, "Scraps") >= 0)
+    {
+        g_DailyMenuShown[id] = 1;
+    }
+    return PLUGIN_CONTINUE;
+}
+
+public client_putinserver(id)
+{
+    if (is_user_bot(id))
+    {
+        g_BotListedSkin[id] = -1;
+        g_TradeReplyPending[id] = 0;
+        g_TradeReplyAttempts[id] = 0;
+        remove_task(TASK_BOT_INIT + id);
+        remove_task(TASK_BOT_CRAFT + id);
+
+        g_InitTries[id] = 0;
+        g_LastAction[id] = 0;
+        set_task(0.1, "InitBot", TASK_BOT_INIT + id);
+        set_task(3.0, "InitBot", TASK_BOT_INIT + id);
+    }
+}
+
+public client_disconnected(id)
+{
+    remove_task(TASK_BOT_INIT + id);
+    remove_task(TASK_BOT_CRAFT + id);
+    remove_task(TASK_BOT_TRADE_REPLY + id);
+    g_BotListedSkin[id] = -1;
+    g_TradeReplyPending[id] = 0;
+    g_TradeReplyAttempts[id] = 0;
+}
+
+public plugin_end()
+{
+}
+
+public InitBot(taskid)
+{
+    new id = taskid - TASK_BOT_INIT;
+
+    if (!is_user_connected(id) || !is_user_bot(id) || !get_pcvar_num(g_CvarEnabled))
+    {
+        return;
+    }
+
+    if (!is_user_logged(id))
+    {
+        // IP-NET 2.1: programam reincercarea INAINTE de login, pentru ca
+        // force_user_login poate da eroare (set_member_s) si opreste functia.
+        // In 2.0 un login esuat lasa botul fara activitate pana la harta urmatoare.
+        if (g_InitTries[id] < 40)
+        {
+            g_InitTries[id]++;
+            set_task(5.0, "InitBot", TASK_BOT_INIT + id);
+        }
+
+        force_user_login(id);
+
+        if (!is_user_logged(id))
+        {
+            if (get_pcvar_num(g_CvarDebug))
+            {
+                log_amx("[bot] %d login esuat (incercarea %d)", id, g_InitTries[id]);
+            }
+            return;
+        }
+    }
+
+    if (task_exists(TASK_BOT_CRAFT + id))
+    {
+        return;
+    }
+
+    ScheduleBotActivity(id);
+    TryRespondToHumanRequest(id);
+}
+
+public CmdBotStatus()
+{
+    new bots, logged, active;
+    for (new id = 1; id <= 32; id++)
+    {
+        if (!is_user_connected(id) || !is_user_bot(id))
+        {
+            continue;
+        }
+        bots++;
+        if (is_user_logged(id))
+        {
+            logged++;
+        }
+        if (task_exists(TASK_BOT_CRAFT + id))
+        {
+            active++;
+        }
+    }
+    server_print("[YaPB Classy] boti %d, logati %d, cu activitate %d", bots, logged, active);
+    log_amx("[bot] status: boti %d, logati %d, cu activitate %d", bots, logged, active);
+    return PLUGIN_HANDLED;
+}
+
+JoinRaffleThroughMenus(id)
+{
+    CallMainMenuAction(id, 9);
+    CallMenuHandler(g_GamesHandler, id, 0, -1);
+
+    new menu = menu_create("Classy raffle", "BotMenuDummy");
+    new data[2];
+    data[0] = 1;
+    data[1] = 0;
+    menu_additem(menu, "Join raffle", data, 0, -1);
+    if (callfunc_begin_i(g_RaffleHandler, g_ClassyPlugin) == 1)
+    {
+        callfunc_push_int(id);
+        callfunc_push_int(menu);
+        callfunc_push_int(3);
+        callfunc_end();
+    }
+    else
+    {
+        menu_destroy(menu);
+    }
+    g_LastRaffleJoin[id] = get_systime();
+}
+
+CallMenuHandler(handler, id, item, dataValue, bool:destroyAfter = false)
+{
+    new menu = menu_create("Classy menu selection", "BotMenuDummy");
+    if (dataValue >= 0)
+    {
+        new data[2];
+        data[0] = dataValue;
+        data[1] = 0;
+        menu_additem(menu, "Select", data, 0, -1);
+    }
+    if (callfunc_begin_i(handler, g_ClassyPlugin) == 1)
+    {
+        callfunc_push_int(id);
+        callfunc_push_int(menu);
+        callfunc_push_int(item);
+        callfunc_end();
+        if (destroyAfter)
+        {
+            menu_destroy(menu);
+        }
+    }
+    else
+    {
+        menu_destroy(menu);
+    }
+}
+
+public CraftForBot(taskid)
+{
+    new id = taskid - TASK_BOT_CRAFT;
+    if (!is_user_connected(id) || !is_user_bot(id) || !get_pcvar_num(g_CvarEnabled))
+    {
+        return;
+    }
+
+    // IP-NET 2.2: botul deschide meniurile Classy doar cand e mort (ca un jucator
+    // care asteapta runda urmatoare) si fara abuz: pauza minima per bot si intre boti.
+    if (is_user_alive(id))
+    {
+        set_task(random_float(6.0, 12.0), "CraftForBot", taskid);
+        return;
+    }
+    new now = get_systime();
+    new minGap = get_pcvar_num(g_CvarMinGap);
+    if (g_LastAction[id] && now - g_LastAction[id] < minGap)
+    {
+        set_task(float(minGap - (now - g_LastAction[id])) + random_float(1.0, 10.0), "CraftForBot", taskid);
+        return;
+    }
+    if (now - g_LastGlobalAction < get_pcvar_num(g_CvarGlobalGap))
+    {
+        set_task(random_float(4.0, 12.0), "CraftForBot", taskid);
+        return;
+    }
+    g_LastAction[id] = now;
+    g_LastGlobalAction = now;
+
+    ScheduleBotActivity(id);
+
+    // Actiuni Classy cu risc redus: giveaway, recompensa zilnica si tombola.
+    // Tombola este aleasa numai cand botul pastreaza de trei ori costul ca rezerva.
+    new choice = random_num(0, 99);
+    if (get_pcvar_num(g_CvarDebug))
+    {
+        log_amx("[bot] %d actiune %d (bani %d, scraps %d, cutii %d, chei %d)", id, choice, get_user_money(id), get_user_scraps(id), get_user_cases(id), get_user_keys(id));
+    }
+    if (choice < 12)
+    {
+        CallMainMenuAction(id, 4);
+        CallMenuHandler(g_GiveawayHandler, id, 3, -1);
+        return;
+    }
+    if (choice < 24)
+    {
+        g_DailyMenuShown[id] = 0;
+        CallMainMenuAction(id, 10);
+        if (g_DailyMenuShown[id])
+        {
+            CallMenuHandler(g_DailyRewardHandler, id, random_num(0, 3), -1);
+        }
+        return;
+    }
+    new raffleCost = get_cvar_num("raffle_cost");
+    if (raffleCost <= 0)
+    {
+        raffleCost = 500;
+    }
+    if (choice < 34 && get_user_money(id) >= raffleCost * 3
+        && get_systime() - g_LastRaffleJoin[id] >= RAFFLE_COOLDOWN)
+    {
+        JoinRaffleThroughMenus(id);
+        return;
+    }
+    if (choice >= 34 && choice < 42 && TryOfferSkinToHuman(id))
+    {
+        return;
+    }
+    if (choice >= 42 && choice < 52)
+    {
+        CallMainMenuAction(id, 11); // deschide lista de questuri Classy
+        return;
+    }
+    if (choice >= 52 && choice < 62 && TryBuyMarketSkin(id))
+    {
+        return;
+    }
+    if (choice >= 62 && choice < 68 && TryGiftHuman(id))
+    {
+        return;
+    }
+    if (choice >= 68 && choice < 74 && TryPlayRoulette(id))
+    {
+        return;
+    }
+    if (choice >= 74 && choice < 82 && TrySellMarketSkin(id))
+    {
+        return;
+    }
+    if (choice >= 82 && choice < 87 && TryOfferCoinflip(id))
+    {
+        return;
+    }
+    if (choice >= 87 && choice < 93 && TrySignContract(id))
+    {
+        return;
+    }
+    if (choice >= 93 && choice < 97 && TryUpgradeSkin(id))
+    {
+        return;
+    }
+    if (choice >= 97 && TryJoinJackpot(id))
+    {
+        return;
+    }
+
+    // Un jucator nu deschide meniuri la interval fix. Folosim un timp variabil,
+    // iar alegerea tine cont de resursele reale din inventarul Classy.
+    new craftCost = get_cvar_num("craft_cost");
+    if (craftCost <= 0)
+    {
+        craftCost = 25;
+    }
+    new keyPrice = get_cvar_num("key_price");
+    if (keyPrice <= 0)
+    {
+        keyPrice = 80;
+    }
+    if (get_user_cases(id) > 0 && get_user_keys(id) == 0 && get_user_money(id) >= keyPrice * 3)
+    {
+        CallCraftAction(id, 2); // cumpără cheia din meniul Classy
+        return;
+    }
+    if (get_user_cases(id) > 0 && get_user_keys(id) > 0 && random_num(0, 99) < 65)
+    {
+        CallCraftAction(id, 0); // deschide un caz folosind cazul si cheia detinute
+        return;
+    }
+
+    if (get_user_scraps(id) < craftCost)
+    {
+        if (TryDustForScraps(id))
+        {
+            return;
+        }
+        EquipOwnedSkin(id, -1);
+        return;
+    }
+
+    for (new i = 0; i < g_SkinCount; i++)
+    {
+        g_OldInventory[id][i] = get_user_skins(id, i);
+    }
+
+    // Classy's own crafting handler, with menu data value 1 (craft a skin).
+    CallCraftAction(id, 1);
+
+    new craftedSkin = -1;
+    for (new i = 0; i < g_SkinCount; i++)
+    {
+        if (get_user_skins(id, i) > g_OldInventory[id][i])
+        {
+            craftedSkin = i;
+            break;
+        }
+    }
+
+    if (craftedSkin >= 0)
+    {
+        EquipOwnedSkin(id, craftedSkin);
+    }
+}
+
+bool:TryRespondToHumanRequest(id)
+{
+    if (g_TradeReplyPending[id])
+    {
+        return true;
+    }
+
+    // Classy accepts a bot trade offer only after the human has selected a
+    // counter-item. Calling the official handler is a no-op when no request exists.
+    for (new i = 0; i < g_SkinCount; i++)
+    {
+        g_OldInventory[id][i] = get_user_skins(id, i);
+    }
+    new menuSequence = g_MenuSequence[id];
+    CallPlayerHandler(g_TradeAcceptHandler, id);
+    for (new i = 0; i < g_SkinCount; i++)
+    {
+        if (get_user_skins(id, i) != g_OldInventory[id][i])
+        {
+            return true;
+        }
+    }
+
+    // If a human opened a trade with the bot, Classy puts the bot in its
+    // second-leg menu. Choose a cheap single skin and let the human accept it.
+    if (g_MenuSequence[id] > menuSequence)
+    {
+        new skin = FindCheapOwnedSkin(id);
+        if (skin < 0)
+        {
+            CallPlayerHandler(g_TradeDenyHandler, id);
+            return true;
+        }
+        CallByteMenuHandler(g_TradeHandler, id, 1, 1);
+        if (!CallWeaponCategory(id, g_SkinWeapon[skin]))
+        {
+            CallPlayerHandler(g_TradeDenyHandler, id);
+            return true;
+        }
+        CallTextMenuHandler(g_TradeItemHandler, id, MakeSkinMenu(skin), 0);
+        CallByteMenuHandler(g_TradeHandler, id, 2, 2);
+        g_TradeReplyPending[id] = 1;
+        g_TradeReplyAttempts[id] = 0;
+        remove_task(TASK_BOT_TRADE_REPLY + id);
+        set_task(90.0, "TryAcceptHumanTrade", TASK_BOT_TRADE_REPLY + id);
+        return true;
+    }
+
+    // Respond to a human-initiated Coinflip. The person initiated the wager;
+    // the bot picks only a low-cost item and confirms through Classy's handler.
+    menuSequence = g_MenuSequence[id];
+    CallPlayerHandler(g_CFAcceptHandler, id);
+    if (g_MenuSequence[id] == menuSequence)
+    {
+        return false;
+    }
+    new cfSkin = FindCheapOwnedSkin(id);
+    if (cfSkin < 0)
+    {
+        CallPlayerHandler(g_CFDenyHandler, id);
+        return true;
+    }
+    g_CFConfirmPending[id] = 0;
+    if (!CallWeaponCategory(id, g_SkinWeapon[cfSkin]))
+    {
+        CallPlayerHandler(g_CFDenyHandler, id);
+        return true;
+    }
+    CallTextMenuHandler(g_CFItemHandler, id, MakeSkinMenu(cfSkin), 0);
+    if (g_CFConfirmPending[id])
+    {
+        CallMenuHandler(g_CFConfirmHandler, id, 1, -1);
+    }
+    else
+    {
+        CallPlayerHandler(g_CFDenyHandler, id);
+    }
+    return true;
+}
+
+FindCheapOwnedSkin(id)
+{
+    new candidates[MAX_SKINS], count;
+    new maxCost = get_pcvar_num(g_CvarTradeMaxCost);
+    for (new skin = 0; skin < g_SkinCount; skin++)
+    {
+        if (get_user_skins(id, skin) == 1 && g_SkinCost[skin] > 0 && g_SkinCost[skin] <= maxCost
+            && skin != g_BotListedSkin[id])
+        {
+            candidates[count++] = skin;
+        }
+    }
+    if (!count)
+    {
+        return -1;
+    }
+    return candidates[random_num(0, count - 1)];
+}
+
+CallPlayerHandler(handler, id)
+{
+    if (callfunc_begin_i(handler, g_ClassyPlugin) == 1)
+    {
+        callfunc_push_int(id);
+        callfunc_end();
+    }
+}
+
+bool:CallWeaponCategory(id, weapon)
+{
+    new menu = menu_create("Classy weapon", "BotMenuDummy");
+    new weaponText[8];
+    num_to_str(weapon, weaponText, charsmax(weaponText));
+    menu_additem(menu, "Weapon", weaponText, 0, -1);
+    if (callfunc_begin_i(g_WeaponsHandler, g_ClassyPlugin) != 1)
+    {
+        menu_destroy(menu);
+        return false;
+    }
+    callfunc_push_int(id);
+    callfunc_push_int(menu);
+    callfunc_push_int(0);
+    callfunc_end();
+    menu_destroy(menu);
+    return true;
+}
+
+MakeSkinMenu(skin)
+{
+    new menu = menu_create("Classy selected skin", "BotMenuDummy");
+    new skinText[8];
+    num_to_str(skin, skinText, charsmax(skinText));
+    menu_additem(menu, "Skin", skinText, 0, -1);
+    return menu;
+}
+
+bool:TryOfferCoinflip(id)
+{
+    new now = get_systime();
+    if (now - g_LastCoinflipOffer[id] < TRADE_OFFER_COOLDOWN || !g_SkinCount)
+    {
+        return false;
+    }
+    new players[32], count, targets[32], targetCount;
+    get_players(players, count, "ch");
+    for (new i = 0; i < count; i++)
+    {
+        new candidate = players[i];
+        if (candidate != id && is_user_connected(candidate) && !is_user_bot(candidate) && is_user_logged(candidate))
+        {
+            targets[targetCount++] = candidate;
+        }
+    }
+    new skins[MAX_SKINS], skinCount;
+    new maxCost = get_pcvar_num(g_CvarTradeMaxCost);
+    for (new skin = 0; skin < g_SkinCount; skin++)
+    {
+        if (get_user_skins(id, skin) == 1 && g_SkinCost[skin] > 0 && g_SkinCost[skin] <= maxCost
+            && skin != g_BotListedSkin[id])
+        {
+            skins[skinCount++] = skin;
+        }
+    }
+    if (!targetCount || !skinCount)
+    {
+        return false;
+    }
+
+    new target = targets[random_num(0, targetCount - 1)];
+    new skin = skins[random_num(0, skinCount - 1)];
+    new weapon = g_SkinWeapon[skin];
+
+    // Challengeaza un jucator real prin Coinflip Classy; omul alege itemul
+    // opus si confirma jocul din fluxul oficial al pluginului.
+    CallMainMenuAction(id, 9);
+    CallMenuHandler(g_GamesHandler, id, 3, -1);
+    CallByteMenuHandler(g_CFMainHandler, id, 0, 0);
+    CallByteMenuHandler(g_CFPlayerHandler, id, 0, target);
+    CallByteMenuHandler(g_CFMainHandler, id, 1, 1);
+
+    new weaponMenu = menu_create("Classy coinflip weapon", "BotMenuDummy");
+    new weaponText[8];
+    num_to_str(weapon, weaponText, charsmax(weaponText));
+    menu_additem(weaponMenu, "Weapon", weaponText, 0, -1);
+    if (callfunc_begin_i(g_WeaponsHandler, g_ClassyPlugin) == 1)
+    {
+        callfunc_push_int(id);
+        callfunc_push_int(weaponMenu);
+        callfunc_push_int(0);
+        callfunc_end();
+        menu_destroy(weaponMenu);
+    }
+    else
+    {
+        menu_destroy(weaponMenu);
+        return false;
+    }
+
+    new itemMenu = menu_create("Classy coinflip item", "BotMenuDummy");
+    new skinText[8];
+    num_to_str(skin, skinText, charsmax(skinText));
+    menu_additem(itemMenu, "Coinflip skin", skinText, 0, -1);
+    CallTextMenuHandler(g_CFItemHandler, id, itemMenu, 0);
+    CallByteMenuHandler(g_CFMainHandler, id, 2, 2);
+    g_LastCoinflipOffer[id] = now;
+    return true;
+}
+
+bool:TryJoinJackpot(id)
+{
+    new now = get_systime();
+    if (now - g_LastJackpotJoin[id] < JACKPOT_COOLDOWN || !g_SkinCount)
+    {
+        return false;
+    }
+    new candidates[MAX_SKINS], count;
+    new maxCost = get_pcvar_num(g_CvarTradeMaxCost);
+    for (new skin = 0; skin < g_SkinCount; skin++)
+    {
+        if (get_user_skins(id, skin) == 1 && g_SkinCost[skin] > 0 && g_SkinCost[skin] <= maxCost
+            && skin != g_BotListedSkin[id])
+        {
+            candidates[count++] = skin;
+        }
+    }
+    if (!count)
+    {
+        return false;
+    }
+
+    g_JackpotMenuShown[id] = 0;
+    g_JackpotAlreadyJoined[id] = 0;
+    CallMainMenuAction(id, 9);
+    CallMenuHandler(g_GamesHandler, id, 2, -1);
+    // The games handler sets menu mode 7 only while the jackpot is open.
+    // The menu text also tells us whether this bot already joined this round.
+    if (!g_JackpotMenuShown[id] || g_JackpotAlreadyJoined[id])
+    {
+        return false;
+    }
+
+    new skin = candidates[random_num(0, count - 1)];
+    new weapon = g_SkinWeapon[skin];
+    CallByteMenuHandler(g_JackpotHandler, id, 0, 1); // choose skin
+
+    new weaponMenu = menu_create("Classy jackpot weapon", "BotMenuDummy");
+    new weaponText[8];
+    num_to_str(weapon, weaponText, charsmax(weaponText));
+    menu_additem(weaponMenu, "Weapon", weaponText, 0, -1);
+    if (callfunc_begin_i(g_WeaponsHandler, g_ClassyPlugin) != 1)
+    {
+        menu_destroy(weaponMenu);
+        return false;
+    }
+    callfunc_push_int(id);
+    callfunc_push_int(weaponMenu);
+    callfunc_push_int(0);
+    callfunc_end();
+    menu_destroy(weaponMenu);
+
+    new itemMenu = menu_create("Classy jackpot skin", "BotMenuDummy");
+    new skinText[8];
+    num_to_str(skin, skinText, charsmax(skinText));
+    menu_additem(itemMenu, "Skin", skinText, 0, -1);
+    CallTextMenuHandler(g_JackpotItemHandler, id, itemMenu, 0);
+    CallByteMenuHandler(g_JackpotHandler, id, 1, 2); // join jackpot
+    g_LastJackpotJoin[id] = now;
+    return true;
+}
+
+bool:TrySignContract(id)
+{
+    new now = get_systime();
+    if (now - g_LastContract[id] < CONTRACT_COOLDOWN || !g_SkinCount)
+    {
+        return false;
+    }
+
+    new candidates[MAX_SKINS], count;
+    new maxCost = get_pcvar_num(g_CvarContractMaxCost);
+    for (new skin = 0; skin < g_SkinCount; skin++)
+    {
+        if (get_user_skins(id, skin) == 1 && g_SkinCost[skin] > 0 && g_SkinCost[skin] <= maxCost
+            && skin != g_BotListedSkin[id])
+        {
+            candidates[count++] = skin;
+        }
+    }
+    if (count < 10)
+    {
+        return false;
+    }
+
+    // A contract consumes ten distinct skins. Keep it to low-cost, single-copy
+    // items, then confirm only when Classy itself displayed the confirmation menu.
+    new temp;
+    for (new i = count - 1; i > 0; i--)
+    {
+        new j = random_num(0, i);
+        temp = candidates[i];
+        candidates[i] = candidates[j];
+        candidates[j] = temp;
+    }
+
+    g_ContractConfirmPending[id] = 0;
+    g_LastContract[id] = now;
+    CallMainMenuAction(id, 3);
+    CallMenuHandler(g_ContractInfoHandler, id, 1, -1, true);
+
+    for (new i = 0; i < 10; i++)
+    {
+        new skin = candidates[i];
+        new weapon = g_SkinWeapon[skin];
+        new weaponMenu = menu_create("Classy contract weapon", "BotMenuDummy");
+        new weaponText[8];
+        num_to_str(weapon, weaponText, charsmax(weaponText));
+        menu_additem(weaponMenu, "Weapon", weaponText, 0, -1);
+        if (callfunc_begin_i(g_WeaponsHandler, g_ClassyPlugin) != 1)
+        {
+            menu_destroy(weaponMenu);
+            return false;
+        }
+        callfunc_push_int(id);
+        callfunc_push_int(weaponMenu);
+        callfunc_push_int(0);
+        callfunc_end();
+        menu_destroy(weaponMenu);
+
+        new itemMenu = menu_create("Classy contract skin", "BotMenuDummy");
+        new skinText[8];
+        num_to_str(skin, skinText, charsmax(skinText));
+        menu_additem(itemMenu, "Contract skin", skinText, 0, -1);
+        CallTextMenuHandler(g_ContractHandler, id, itemMenu, 0);
+    }
+
+    if (!g_ContractConfirmPending[id])
+    {
+        return false;
+    }
+    CallMenuHandler(g_ContractConfirmHandler, id, 1, -1);
+    g_LastContract[id] = now;
+    return true;
+}
+
+bool:TryUpgradeSkin(id)
+{
+    new now = get_systime();
+    if (now - g_LastUpgrade[id] < CONTRACT_COOLDOWN)
+    {
+        return false;
+    }
+    new selected = -1;
+    for (new skin = 0; skin < g_SkinCount; skin++)
+    {
+        if (get_user_skins(id, skin) >= 5 && g_SkinCost[skin] > 0
+            && g_SkinCost[skin] <= get_pcvar_num(g_CvarContractMaxCost))
+        {
+            selected = skin;
+            break;
+        }
+    }
+    if (selected < 0)
+    {
+        return false;
+    }
+
+    g_LastUpgrade[id] = now;
+    new weapon = g_SkinWeapon[selected];
+    g_UpgradeConfirmPending[id] = 0;
+    CallMainMenuAction(id, 5);
+    CallMenuHandler(g_UpgradeIntroHandler, id, 1, -1, true);
+
+    new weaponMenu = menu_create("Classy upgrade weapon", "BotMenuDummy");
+    new weaponText[8];
+    num_to_str(weapon, weaponText, charsmax(weaponText));
+    menu_additem(weaponMenu, "Weapon", weaponText, 0, -1);
+    if (callfunc_begin_i(g_WeaponsHandler, g_ClassyPlugin) != 1)
+    {
+        menu_destroy(weaponMenu);
+        return false;
+    }
+    callfunc_push_int(id);
+    callfunc_push_int(weaponMenu);
+    callfunc_push_int(0);
+    callfunc_end();
+    menu_destroy(weaponMenu);
+
+    new skinMenu = menu_create("Classy upgrade skin", "BotMenuDummy");
+    new skinText[8];
+    num_to_str(selected, skinText, charsmax(skinText));
+    menu_additem(skinMenu, "Upgrade skin", skinText, 0, -1);
+    CallTextMenuHandler(g_UpgradeHandler, id, skinMenu, 0);
+
+    // The official handler rejects StatTrak skins and shows a confirmation menu
+    // only for a valid five-copy upgrade. Never confirm a rejected selection.
+    if (!g_UpgradeConfirmPending[id])
+    {
+        return false;
+    }
+    CallMenuHandler(g_UpgradeConfirmHandler, id, 1, -1);
+    return true;
+}
+
+bool:TrySellMarketSkin(id)
+{
+    if (g_BotListedSkin[id] >= 0)
+    {
+        if (get_user_skins(id, g_BotListedSkin[id]) > 0)
+        {
+            return false;
+        }
+        g_BotListedSkin[id] = -1;
+    }
+
+    new candidates[MAX_SKINS], count;
+    new maxCost = get_pcvar_num(g_CvarTradeMaxCost);
+    for (new skin = 0; skin < g_SkinCount; skin++)
+    {
+        if (get_user_skins(id, skin) == 1 && g_SkinCost[skin] > 0 && g_SkinCost[skin] <= maxCost
+            && skin != g_BotListedSkin[id])
+        {
+            candidates[count++] = skin;
+        }
+    }
+    if (!count)
+    {
+        return false;
+    }
+
+    new skin = candidates[random_num(0, count - 1)];
+    new weapon = g_SkinWeapon[skin];
+    new price = g_SkinCost[skin] * 2;
+    CallMainMenuAction(id, 2);
+
+    new weaponMenu = menu_create("Classy sell weapon", "BotMenuDummy");
+    new weaponText[8];
+    num_to_str(weapon, weaponText, charsmax(weaponText));
+    menu_additem(weaponMenu, "Weapon", weaponText, 0, -1);
+    if (callfunc_begin_i(g_WeaponsHandler, g_ClassyPlugin) == 1)
+    {
+        callfunc_push_int(id);
+        callfunc_push_int(weaponMenu);
+        callfunc_push_int(0);
+        callfunc_end();
+        menu_destroy(weaponMenu);
+    }
+    else
+    {
+        menu_destroy(weaponMenu);
+        return false;
+    }
+
+    new itemMenu = menu_create("Classy sell item", "BotMenuDummy");
+    new skinText[8], priceText[12];
+    num_to_str(skin, skinText, charsmax(skinText));
+    num_to_str(price, priceText, charsmax(priceText));
+    menu_additem(itemMenu, "Sell skin", skinText, 0, -1);
+    CallTextMenuHandler(g_SellItemHandler, id, itemMenu, 0);
+    engclient_cmd(id, "SkinPrice", priceText);
+    CallByteMenuHandler(g_MarketHandler, id, 1, 34); // publish listing
+    g_BotListedSkin[id] = skin;
+    return true;
+}
+
+bool:TryDustForScraps(id)
+{
+    new now = get_systime();
+    if (now - g_LastDustbinUse[id] < DUSTBIN_COOLDOWN || !g_SkinCount)
+    {
+        return false;
+    }
+    new candidates[MAX_SKINS], count;
+    new maxCost = get_pcvar_num(g_CvarDustbinMaxCost);
+    for (new skin = 0; skin < g_SkinCount; skin++)
+    {
+        // Consumă doar o singură piesă ieftină și numai când botului îi lipsesc scraps.
+        if (get_user_skins(id, skin) == 1 && g_SkinCost[skin] > 0 && g_SkinCost[skin] <= maxCost
+            && skin != g_BotListedSkin[id])
+        {
+            candidates[count++] = skin;
+        }
+    }
+    if (!count)
+    {
+        return false;
+    }
+
+    new skin = candidates[random_num(0, count - 1)];
+    new weapon = g_SkinWeapon[skin];
+    CallMainMenuAction(id, 6);
+    CallByteMenuHandler(g_DustbinHandler, id, 1, 1); // obține scraps
+
+    new weaponMenu = menu_create("Classy dustbin weapon", "BotMenuDummy");
+    new weaponText[8];
+    num_to_str(weapon, weaponText, charsmax(weaponText));
+    menu_additem(weaponMenu, "Weapon", weaponText, 0, -1);
+    if (callfunc_begin_i(g_WeaponsHandler, g_ClassyPlugin) == 1)
+    {
+        callfunc_push_int(id);
+        callfunc_push_int(weaponMenu);
+        callfunc_push_int(0);
+        callfunc_end();
+        menu_destroy(weaponMenu);
+    }
+    else
+    {
+        menu_destroy(weaponMenu);
+        return false;
+    }
+
+    new itemMenu = menu_create("Classy dustbin item", "BotMenuDummy");
+    new skinText[8];
+    num_to_str(skin, skinText, charsmax(skinText));
+    menu_additem(itemMenu, "Convert skin to scraps", skinText, 0, -1);
+    CallTextMenuHandler(g_DustbinItemHandler, id, itemMenu, 0);
+    g_LastDustbinUse[id] = now;
+    return true;
+}
+
+bool:TryPlayRoulette(id)
+{
+    new bet = get_pcvar_num(g_CvarRouletteBet);
+    if (bet < 100)
+    {
+        bet = 100;
+    }
+    if (bet > 1000 || get_user_money(id) < bet * 10)
+    {
+        return false;
+    }
+
+    // Classy valide le montant via sa propre commande console. La réserve
+    // limite riscul ca botul sa piarda mai mult de o zecime din sold.
+    new betText[12];
+    num_to_str(bet, betText, charsmax(betText));
+    engclient_cmd(id, "BetMoney", betText);
+    CallMainMenuAction(id, 9);
+    CallMenuHandler(g_GamesHandler, id, 1, -1);
+    CallMenuHandler(g_RouletteHandler, id, 0, -1);
+    return true;
+}
+
+bool:TryGiftHuman(id)
+{
+    new now = get_systime();
+    if (now - g_LastGift[id] < GIFT_COOLDOWN || !g_SkinCount)
+    {
+        return false;
+    }
+
+    new players[32], count, targets[32], targetCount;
+    get_players(players, count, "ch");
+    for (new i = 0; i < count; i++)
+    {
+        new candidate = players[i];
+        if (candidate != id && is_user_connected(candidate) && !is_user_bot(candidate) && is_user_logged(candidate))
+        {
+            targets[targetCount++] = candidate;
+        }
+    }
+    if (!targetCount)
+    {
+        return false;
+    }
+
+    new candidates[MAX_SKINS], candidateCount;
+    new maxCost = get_pcvar_num(g_CvarTradeMaxCost);
+    for (new skin = 0; skin < g_SkinCount; skin++)
+    {
+        // Un cadou poate fi doar o piesa ieftina pe care botul o detine o singura data.
+        if (get_user_skins(id, skin) == 1 && g_SkinCost[skin] > 0 && g_SkinCost[skin] <= maxCost
+            && skin != g_BotListedSkin[id])
+        {
+            candidates[candidateCount++] = skin;
+        }
+    }
+    if (!candidateCount)
+    {
+        return false;
+    }
+
+    new target = targets[random_num(0, targetCount - 1)];
+    new skin = candidates[random_num(0, candidateCount - 1)];
+    new weapon = g_SkinWeapon[skin];
+
+    CallMainMenuAction(id, 7);
+    CallByteMenuHandler(g_GiftHandler, id, 0, 0);
+    CallByteMenuHandler(g_GiftTargetHandler, id, 0, target);
+    CallByteMenuHandler(g_GiftHandler, id, 1, 0);
+
+    new weaponMenu = menu_create("Classy gift weapon", "BotMenuDummy");
+    new weaponText[8];
+    num_to_str(weapon, weaponText, charsmax(weaponText));
+    menu_additem(weaponMenu, "Weapon", weaponText, 0, -1);
+    if (callfunc_begin_i(g_WeaponsHandler, g_ClassyPlugin) == 1)
+    {
+        callfunc_push_int(id);
+        callfunc_push_int(weaponMenu);
+        callfunc_push_int(0);
+        callfunc_end();
+        menu_destroy(weaponMenu);
+    }
+    else
+    {
+        menu_destroy(weaponMenu);
+        return false;
+    }
+
+    new itemMenu = menu_create("Classy gift item", "BotMenuDummy");
+    new skinText[8];
+    num_to_str(skin, skinText, charsmax(skinText));
+    menu_additem(itemMenu, "Gift skin", skinText, 0, -1);
+    CallTextMenuHandler(g_GiftItemHandler, id, itemMenu, 0);
+    CallByteMenuHandler(g_GiftHandler, id, 2, 0);
+    g_LastGift[id] = now;
+    return true;
+}
+
+bool:TryBuyMarketSkin(id)
+{
+    if (!g_SkinCount)
+    {
+        return false;
+    }
+    new maxPrice = get_pcvar_num(g_CvarMarketMaxPrice);
+    new balance = get_user_money(id);
+    if (maxPrice <= 0 || balance < maxPrice * 3)
+    {
+        return false;
+    }
+
+    new players[32], count, sellers[32], sellerCount;
+    get_players(players, count, "ch");
+    for (new i = 0; i < count; i++)
+    {
+        new seller = players[i];
+        if (seller != id && is_user_connected(seller) && !is_user_bot(seller) && is_user_logged(seller))
+        {
+            sellers[sellerCount++] = seller;
+        }
+    }
+    if (!sellerCount)
+    {
+        return false;
+    }
+
+    for (new i = 0; i < g_SkinCount; i++)
+    {
+        g_OldInventory[id][i] = get_user_skins(id, i);
+    }
+
+    // Traverse the real Market menu. Temporarily cap the spendable balance;
+    // Classy's own purchase handler refuses listings above this amount.
+    CallMainMenuAction(id, 2);
+    set_user_money(id, maxPrice);
+    for (new i = sellerCount - 1; i > 0; i--)
+    {
+        new swapIndex = random_num(0, i);
+        new temp = sellers[i];
+        sellers[i] = sellers[swapIndex];
+        sellers[swapIndex] = temp;
+    }
+    for (new attempt = 0; attempt < sellerCount; attempt++)
+    {
+        new seller = sellers[attempt];
+        CallByteMenuHandler(g_MarketHandler, id, 0, seller);
+        for (new skin = 0; skin < g_SkinCount; skin++)
+        {
+            if (get_user_skins(id, skin) > g_OldInventory[id][skin])
+            {
+                new spent = maxPrice - get_user_money(id);
+                set_user_money(id, balance - spent);
+                return true;
+            }
+        }
+    }
+
+    set_user_money(id, balance);
+    return false;
+}
+
+bool:TryOfferSkinToHuman(id)
+{
+    new now = get_systime();
+    if (now - g_LastTradeOffer[id] < TRADE_OFFER_COOLDOWN)
+    {
+        return false;
+    }
+    new players[32], count;
+    get_players(players, count, "ch");
+    new targets[32], targetCount;
+    for (new i = 0; i < count; i++)
+    {
+        new candidate = players[i];
+        if (candidate != id && is_user_connected(candidate) && !is_user_bot(candidate) && is_user_logged(candidate))
+        {
+            targets[targetCount++] = candidate;
+        }
+    }
+    if (!targetCount || !g_SkinCount)
+    {
+        return false;
+    }
+
+    new candidates[MAX_SKINS], candidateCount;
+    for (new skin = 0; skin < g_SkinCount; skin++)
+    {
+        // Oferă doar skinuri ieftine, cu o singură copie, ca să nu intre în
+        // meniul special StatTrak și să nu riște un obiect valoros.
+        if (get_user_skins(id, skin) == 1 && g_SkinCost[skin] > 0
+            && g_SkinCost[skin] <= get_pcvar_num(g_CvarTradeMaxCost) && skin != g_BotListedSkin[id])
+        {
+            candidates[candidateCount++] = skin;
+        }
+    }
+    if (!candidateCount)
+    {
+        return false;
+    }
+
+    new target = targets[random_num(0, targetCount - 1)];
+    new skin = candidates[random_num(0, candidateCount - 1)];
+    new weapon = g_SkinWeapon[skin];
+
+    // Parcurge meniul Trade Classy. Jucătorul decide dacă acceptă și ce skin
+    // pune la schimb.
+    CallMainMenuAction(id, 8);
+    CallByteMenuHandler(g_TradeHandler, id, 0, 0);
+    CallByteMenuHandler(g_TradeTargetHandler, id, 0, target);
+    CallByteMenuHandler(g_TradeHandler, id, 1, 1);
+
+    new weaponMenu = menu_create("Classy weapon", "BotMenuDummy");
+    new weaponData[8];
+    num_to_str(weapon, weaponData, charsmax(weaponData));
+    menu_additem(weaponMenu, "Weapon", weaponData, 0, -1);
+    if (callfunc_begin_i(g_WeaponsHandler, g_ClassyPlugin) == 1)
+    {
+        callfunc_push_int(id);
+        callfunc_push_int(weaponMenu);
+        callfunc_push_int(0);
+        callfunc_end();
+        menu_destroy(weaponMenu);
+    }
+    else
+    {
+        menu_destroy(weaponMenu);
+        return false;
+    }
+
+    new itemMenu = menu_create("Classy trade item", "BotMenuDummy");
+    new skinText[8];
+    num_to_str(skin, skinText, charsmax(skinText));
+    menu_additem(itemMenu, "Duplicate skin", skinText, 0, -1);
+    CallTextMenuHandler(g_TradeItemHandler, id, itemMenu, 0);
+
+    CallByteMenuHandler(g_TradeHandler, id, 2, 2);
+    g_LastTradeOffer[id] = now;
+    g_TradeReplyPending[id] = 1;
+    g_TradeReplyAttempts[id] = 0;
+    remove_task(TASK_BOT_TRADE_REPLY + id);
+    set_task(90.0, "TryAcceptHumanTrade", TASK_BOT_TRADE_REPLY + id);
+    return true;
+}
+
+public TryAcceptHumanTrade(taskid)
+{
+    new id = taskid - TASK_BOT_TRADE_REPLY;
+    if (!is_user_connected(id) || !is_user_bot(id))
+    {
+        return;
+    }
+
+    for (new i = 0; i < g_SkinCount; i++)
+    {
+        g_OldInventory[id][i] = get_user_skins(id, i);
+    }
+
+    // Classy marks g_bTradeAccept only after the human accepts the bot's offer,
+    // chooses an item and sends the counteroffer. The official accept handler
+    // completes that exchange; with no response, this call simply does nothing.
+    if (callfunc_begin_i(g_TradeAcceptHandler, g_ClassyPlugin) == 1)
+    {
+        callfunc_push_int(id);
+        callfunc_end();
+    }
+    new bool:traded = false;
+    for (new i = 0; i < g_SkinCount; i++)
+    {
+        if (get_user_skins(id, i) != g_OldInventory[id][i])
+        {
+            traded = true;
+            break;
+        }
+    }
+    g_TradeReplyAttempts[id]++;
+    if (traded || g_TradeReplyAttempts[id] >= 10)
+    {
+        g_TradeReplyPending[id] = 0;
+        remove_task(TASK_BOT_TRADE_REPLY + id);
+    }
+    else
+    {
+        set_task(60.0, "TryAcceptHumanTrade", TASK_BOT_TRADE_REPLY + id);
+    }
+}
+
+CallByteMenuHandler(handler, id, item, value)
+{
+    new menu = menu_create("Classy menu choice", "BotMenuDummy");
+    new data[2];
+    data[0] = value;
+    data[1] = 0;
+    menu_additem(menu, "Select", data, 0, -1);
+    if (callfunc_begin_i(handler, g_ClassyPlugin) == 1)
+    {
+        callfunc_push_int(id);
+        callfunc_push_int(menu);
+        callfunc_push_int(item);
+        callfunc_end();
+    }
+    else
+    {
+        menu_destroy(menu);
+    }
+}
+
+CallTextMenuHandler(handler, id, menu, item)
+{
+    if (callfunc_begin_i(handler, g_ClassyPlugin) == 1)
+    {
+        callfunc_push_int(id);
+        callfunc_push_int(menu);
+        callfunc_push_int(item);
+        callfunc_end();
+    }
+    else
+    {
+        menu_destroy(menu);
+    }
+}
+
+ScheduleBotActivity(id)
+{
+    new Float:base = get_pcvar_float(g_CvarInterval);
+    if (base < 20.0)
+    {
+        base = 20.0;
+    }
+    new Float:delay = base * random_float(0.75, 1.5);
+    set_task(delay, "CraftForBot", TASK_BOT_CRAFT + id);
+}
+
+CallCraftAction(id, action)
+{
+    CallMainMenuAction(id, 1);
+
+    new actionMenu = menu_create("Classy bot action", "BotMenuDummy");
+    new actionData[2];
+    actionData[0] = action;
+    actionData[1] = 0;
+    menu_additem(actionMenu, "Use Classy action", actionData, 0, -1);
+
+    if (callfunc_begin_i(g_CraftHandler, g_ClassyPlugin) == 1)
+    {
+        callfunc_push_int(id);
+        callfunc_push_int(actionMenu);
+        callfunc_push_int(0);
+        callfunc_end();
+    }
+    else
+    {
+        menu_destroy(actionMenu);
+    }
+}
+
+CallMainMenuAction(id, action)
+{
+    new menu = menu_create("Classy main menu", "BotMenuDummy");
+    if (callfunc_begin_i(g_MainHandler, g_ClassyPlugin) == 1)
+    {
+        callfunc_push_int(id);
+        callfunc_push_int(menu);
+        callfunc_push_int(action);
+        callfunc_end();
+    }
+    else
+    {
+        menu_destroy(menu);
+    }
+}
+
+LoadSkinWeaponIds()
+{
+    new configDir[128], file[192], line[256];
+    get_configsdir(configDir, charsmax(configDir));
+    formatex(file, charsmax(file), "%s/csgoclassy.ini", configDir);
+
+    new lineNumber = 0, length, bool:inSkins = false;
+    new weaponText[8], skinName[64], model[128], skinType[8], chance[8], cost[8], body[8];
+
+    while (read_file(file, lineNumber++, line, charsmax(line), length))
+    {
+        trim(line);
+        if (!line[0] || line[0] == ';')
+        {
+            continue;
+        }
+        if (equali(line, "[SKINS]"))
+        {
+            inSkins = true;
+            continue;
+        }
+        if (line[0] == '[')
+        {
+            if (inSkins)
+            {
+                break;
+            }
+            continue;
+        }
+        if (!inSkins || g_SkinCount >= MAX_SKINS)
+        {
+            continue;
+        }
+
+        parse(line,
+            weaponText, charsmax(weaponText),
+            skinName, charsmax(skinName),
+            model, charsmax(model),
+            skinType, charsmax(skinType),
+            chance, charsmax(chance),
+            cost, charsmax(cost),
+            body, charsmax(body));
+
+        if (weaponText[0])
+        {
+            g_SkinWeapon[g_SkinCount] = str_to_num(weaponText);
+            g_SkinCost[g_SkinCount] = str_to_num(cost);
+            g_SkinCount++;
+        }
+    }
+
+    if (g_SkinCount == 0)
+    {
+        log_amx("No skins were read from csgoclassy.ini; bots will craft but may not auto-equip.");
+    }
+}
+
+EquipOwnedSkin(id, preferredSkin)
+{
+    if (g_SkinCount <= 0)
+    {
+        return;
+    }
+    new skin = preferredSkin;
+    if (skin < 0 || skin >= g_SkinCount || get_user_skins(id, skin) <= 0)
+    {
+        skin = -1;
+        new start = random_num(0, g_SkinCount - 1);
+        for (new offset = 0; offset < g_SkinCount; offset++)
+        {
+            new candidate = (start + offset) % g_SkinCount;
+            if (get_user_skins(id, candidate) > 0)
+            {
+                skin = candidate;
+                break;
+            }
+        }
+    }
+    if (skin < 0 || skin >= g_SkinCount)
+    {
+        return;
+    }
+
+    new weapon = g_SkinWeapon[skin];
+    if (getWeaponSkinId(id, weapon) == skin)
+    {
+        return;
+    }
+
+    // Intră prin opțiunea Inventar a meniului principal Classy.
+    CallMainMenuAction(id, 0);
+
+    // Alege categoria armei în meniul de inventar Classy.
+    new weaponMenu = menu_create("Bot weapon", "BotMenuDummy");
+    new weaponData[8];
+    num_to_str(weapon, weaponData, charsmax(weaponData));
+    menu_additem(weaponMenu, "Weapon", weaponData, 0, -1);
+    if (callfunc_begin_i(g_WeaponsHandler, g_ClassyPlugin) == 1)
+    {
+        callfunc_push_int(id);
+        callfunc_push_int(weaponMenu);
+        callfunc_push_int(0);
+        callfunc_end();
+    }
+    menu_destroy(weaponMenu);
+
+    // Classy's handler equips the owned skin and saves the selection.
+    new skinMenu = menu_create("Bot skin", "BotMenuDummy");
+    new skinData[8];
+    num_to_str(skin, skinData, charsmax(skinData));
+    menu_additem(skinMenu, "Skin", skinData, 0, -1);
+    if (callfunc_begin_i(g_SkinHandler, g_ClassyPlugin) == 1)
+    {
+        callfunc_push_int(id);
+        callfunc_push_int(skinMenu);
+        callfunc_push_int(0);
+        callfunc_end();
+        // skin_menu_handler destroys this menu on its normal selection path.
+    }
+    else
+    {
+        menu_destroy(skinMenu);
+    }
+}
+
+public BotMenuDummy(id, menu, item)
+{
+    return PLUGIN_HANDLED;
+}
