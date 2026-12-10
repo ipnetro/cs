@@ -19,6 +19,11 @@
  *      cu pauză per bot și între boți. Cvar-uri: ipnet_skins_bots 1, ipnet_skins_bots_chance 35,
  *      ipnet_skins_bots_gap 240, ipnet_skins_bots_global_gap 8, ipnet_skins_bots_announce 1
  *
+ * 1.4: boții primesc skin doar pentru armele pe care chiar le folosesc (ținute în mână în viața asta),
+ *      iar pluginul încarcă singur un set mic de skinuri pentru boți din configs/ipnet_skins_bots.ini
+ *      (câte un model pe rând; dacă fișierul lipsește se folosește lista din cod). Nume arme csgo
+ *      (glock, mac, xm, p250, nova, cuțite karambit/flip/gut/...) sunt mapate pe armele CS 1.6.
+ *
  * Modelele noi se încarcă doar la schimbarea hărții (limitare CS 1.6: precache).
  * Module: cstrike, fakemeta, hamsandwich (standard în AMX Mod X).
  */
@@ -30,7 +35,7 @@
 #include <hamsandwich>
 
 #define PLUGIN  "IP-NET Skins"
-#define VERSION "1.3"
+#define VERSION "1.4"
 #define AUTHOR  "IP-NET"
 
 #define MAX_PRECACHE 120
@@ -58,6 +63,8 @@ new g_bsCount;
 new Trie:g_bv;      // "BOTn|id_arma" -> v_model
 new Trie:g_bp;      // "BOTn|id_arma" -> p_model
 new g_botLast[33], g_botLastGlobal;
+new g_botUsed[33];   // bitmask CSW_* tinute in mana in viata curenta
+
 new g_pBots, g_pBotChance, g_pBotGap, g_pBotGlobal, g_pBotAnnounce;
 
 new const WEAPONS[][] = {
@@ -105,6 +112,44 @@ public plugin_precache()
 		n++;
 	}
 	fclose(f);
+	precache_bot_pool();
+}
+
+new const BOT_POOL[][] = {
+	"models/csgoclassyv21/v_ak47_asiimov.mdl", "models/csgoclassyv21/v_ak47_redline.mdl", "models/csgoclassyv21/v_ak47_vulcan.mdl",
+	"models/csgoclassyv21/v_m4a1_hyper.mdl", "models/csgoclassyv21/v_m4a1_golden.mdl",
+	"models/csgoclassyv21/v_awp_asiimov.mdl", "models/csgoclassyv21/v_awp_dragonlore.mdl",
+	"models/csgoclassyv21/v_deagle_0.mdl", "models/csgoclassyv21/v_usp_0.mdl", "models/csgoclassyv21/v_glock_0.mdl",
+	"models/csgoclassyv21/v_flip_fade.mdl", "models/csgoclassyv21/v_gut_lore.mdl"
+};
+
+add_bot_model(const val[])
+{
+	if (!val[0] || contain(val, "..") != -1 || g_bsCount >= MAX_BOTSKINS || strlen(val) >= 95) return;
+	for (new i = 0; i < g_bsCount; i++) if (equal(g_bsV[i], val)) return;
+	if (!file_exists(val)) { log_amx("[skins] boti: lipseste %s", val); return; }
+	if (!TrieKeyExists(g_ok, val)) { precache_model(val); TrieSetCell(g_ok, val, 1); }
+	copy(g_bsV[g_bsCount++], 95, val);
+}
+
+precache_bot_pool()
+{
+	new path[160], line[160];
+	get_configsdir(path, charsmax(path));
+	add(path, charsmax(path), "/ipnet_skins_bots.ini");
+	new f = fopen(path, "rt");
+	if (f)
+	{
+		while (!feof(f))
+		{
+			fgets(f, line, charsmax(line));
+			trim(line);
+			if (!line[0] || line[0] == ';' || line[0] == '/') continue;
+			add_bot_model(line);
+		}
+		fclose(f);
+	}
+	else for (new i = 0; i < sizeof BOT_POOL; i++) add_bot_model(BOT_POOL[i]);
 }
 
 public plugin_init()
@@ -253,6 +298,7 @@ apply_weapon(id, ent)
 	if (team != CS_TEAM_T && team != CS_TEAM_CT) return;
 	if (is_user_bot(id))
 	{
+		g_botUsed[id] |= (1 << cs_get_weapon_id(ent));
 		formatex(key, charsmax(key), "BOT%d|%d", id, cs_get_weapon_id(ent));
 		if (TrieGetString(g_bv, key, model, charsmax(model))) set_pev(id, pev_viewmodel2, model);
 		if (TrieGetString(g_bp, key, model, charsmax(model))) set_pev(id, pev_weaponmodel2, model);
@@ -265,6 +311,7 @@ apply_weapon(id, ent)
 
 public fw_spawn(id)
 {
+	if (is_user_alive(id) && is_user_bot(id)) g_botUsed[id] = 0;
 	if (is_user_alive(id)) apply_model(id);
 }
 
@@ -354,9 +401,10 @@ prepare_bot_skins()
 		if (file[0] != 'v' || file[1] != '_') continue;
 		replace(file, charsmax(file), ".mdl", "");
 		strtok(file[2], wname, charsmax(wname), rest, charsmax(rest), '_');
-		if (equal(wname, "mp5")) copy(wname, charsmax(wname), "mp5navy");
+		map_weapon(wname, charsmax(wname));
 		formatex(wfull, charsmax(wfull), "weapon_%s", wname);
 		new wid = get_weaponid(wfull);
+		if (wid <= 0) wid = map_weapon_id(wfull);
 		if (wid <= 0) continue;
 		copy(p, charsmax(p), g_bsV[i]);
 		replace(p, charsmax(p), "/v_", "/p_");
@@ -366,11 +414,29 @@ prepare_bot_skins()
 		if (TrieKeyExists(g_ok, p)) copy(g_bsP[keep], 95, p);
 		strtoupper(wname);
 		for (new c = 0; rest[c]; c++) if (rest[c] == '_') rest[c] = ' ';
-		if (rest[0]) formatex(g_bsName[keep], 47, "%s | %s", wname, rest);
+		if (equal(rest, "0")) formatex(g_bsName[keep], 47, "%s | CS:GO", wname);
+		else if (rest[0] && !isdigit(rest[0])) formatex(g_bsName[keep], 47, "%s | %s", wname, rest);
 		else copy(g_bsName[keep], 47, wname);
 		keep++;
 	}
 	g_bsCount = keep;
+}
+
+map_weapon(wname[], len)
+{
+	static const from[][] = { "mp5", "glock", "mac", "xm", "p250", "nova" };
+	static const to[][] = { "mp5navy", "glock18", "mac10", "xm1014", "p228", "m3" };
+	for (new i = 0; i < sizeof from; i++) if (equal(wname, from[i])) { copy(wname, len, to[i]); return; }
+	static const knives[][] = { "bayonet", "bowie", "butterfly", "classic", "flip", "gut", "huntsman", "karambit",
+		"m9", "navaja", "nomad", "paracord", "skeleton", "stiletto", "talon", "ursus" };
+	for (new i = 0; i < sizeof knives; i++) if (equal(wname, knives[i])) { copy(wname, len, "knife"); return; }
+}
+
+map_weapon_id(const wfull[])
+{
+	// get_weaponid poate da 0 in plugin_init pentru unele arme; fallback pe tabela noastra
+	for (new i = 0; i < sizeof WEAPONS; i++) if (equal(wfull, WEAPONS[i])) return get_weaponid(WEAPONS[i]);
+	return 0;
 }
 
 clear_bot_skins(id)
@@ -382,6 +448,11 @@ clear_bot_skins(id)
 		TrieDeleteKey(g_bv, key);
 		TrieDeleteKey(g_bp, key);
 	}
+}
+
+is_pistol(w)
+{
+	return w == CSW_GLOCK18 || w == CSW_USP || w == CSW_DEAGLE || w == CSW_P228 || w == CSW_ELITE || w == CSW_FIVESEVEN;
 }
 
 public fw_killed(victim, attacker, shouldgib)
@@ -399,11 +470,20 @@ public bot_pick_skin(id)
 	new now = get_systime();
 	if (g_botLast[id] && now - g_botLast[id] < get_pcvar_num(g_pBotGap)) return;
 	if (now - g_botLastGlobal < get_pcvar_num(g_pBotGlobal)) return;
+	// doar skinuri pentru armele pe care botul le-a folosit (primara > pistol > cutit)
+	new cand[MAX_BOTSKINS], nc = 0, used = g_botUsed[id];
+	for (new k = 0; k < g_bsCount; k++)
+		if ((used & (1 << g_bsWeapon[k])) && g_bsWeapon[k] != CSW_KNIFE && !is_pistol(g_bsWeapon[k])) cand[nc++] = k;
+	if (!nc) for (new k = 0; k < g_bsCount; k++) if ((used & (1 << g_bsWeapon[k])) && g_bsWeapon[k] != CSW_KNIFE) cand[nc++] = k;
+	if (!nc) for (new k = 0; k < g_bsCount; k++) if (used & (1 << g_bsWeapon[k])) cand[nc++] = k;
+	if (!nc) return;
+	new i = cand[random_num(0, nc - 1)];
+	new key[32], cur[96];
+	formatex(key, charsmax(key), "BOT%d|%d", id, g_bsWeapon[i]);
+	if (TrieGetString(g_bv, key, cur, charsmax(cur)) && equal(cur, g_bsV[i])) return;
 	g_botLast[id] = now;
 	g_botLastGlobal = now;
 
-	new i = random_num(0, g_bsCount - 1);
-	new key[32];
 	formatex(key, charsmax(key), "BOT%d|%d", id, g_bsWeapon[i]);
 	TrieSetString(g_bv, key, g_bsV[i]);
 	if (g_bsP[i][0]) TrieSetString(g_bp, key, g_bsP[i]);
