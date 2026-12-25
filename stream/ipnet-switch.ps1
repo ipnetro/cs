@@ -74,7 +74,7 @@ if ($Mode -eq 'switch' -and $healthy) {
 } else {
   Get-Process hl -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
   Start-Sleep -Seconds 3
-  Start-Process "$gameDir\hl.exe" -ArgumentList "-steam -game cstrike +connect $Addr" -WorkingDirectory $gameDir
+  Start-Process "$gameDir\hl.exe" -ArgumentList "-steam -game cstrike -nomouse +connect $Addr" -WorkingDirectory $gameDir
   $guard = 15000
 }
 if (-not $ownerInGame) { "stepped in: " + [IpnetWin]::KeepBehind($front, $guard) }
