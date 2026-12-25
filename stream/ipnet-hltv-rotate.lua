@@ -8,7 +8,8 @@
 obs = obslua
 
 local SLOT = 300            -- seconds per server (must match SLOT in overlay.html)
-local RESTART_ON_SWITCH = true
+local RESTART_EVERY = 12     -- full game restart only every 12th switch (~1 h), else switch in-game (no focus steal)
+local switches = 0
 local WATCHDOG_EVERY = 60   -- seconds
 local SERVERS = {
   { name = "X-MAS",       addr = "135.181.177.123:27021" },
@@ -30,7 +31,13 @@ local BAT = [[
 @echo off
 set A=%1
 if /I "%2"=="check" goto check
+if /I "%2"=="switch" goto switch
 goto restart
+:switch
+rem game healthy: let Steam pass the connect to the running game (it stays in the background)
+tasklist /V /FI "IMAGENAME eq hl.exe" /FI "WINDOWTITLE eq Counter-Strike" /NH | find /I "hl.exe" >NUL || goto restart
+start "" steam://connect/%A%
+exit
 :check
 rem healthy = an hl.exe whose window is titled Counter-Strike (a hung/zombie hl.exe or a Fatal Error box is not)
 tasklist /V /FI "IMAGENAME eq hl.exe" /FI "WINDOWTITLE eq Counter-Strike" /NH | find /I "hl.exe" >NUL && exit
@@ -174,7 +181,12 @@ local function tick()
     last_slot = slot
     cur = (slot % #SERVERS) + 1
     ticks = 0
-    run((RESTART_ON_SWITCH and not first) and "restart" or "check")
+    if first then
+      run("check")
+    else
+      switches = switches + 1
+      run((switches % RESTART_EVERY == 0) and "restart" or "switch")
+    end
     return
   end
   ticks = ticks + 1
@@ -185,7 +197,7 @@ local function tick()
 end
 
 function script_description()
-  return "IP-NET: switches the CS 1.6 game between the X-MAS, CLASSIC and CSGO CLASSY HLTVs every 5 minutes (the overlay shows which one is on screen). v2: restarts the game on each switch and relaunches it if it crashes, and restarts the live every 8h45m (before 9 hours). Shows the Radio IP-NET pause screen when the game has no picture."
+  return "IP-NET: switches the CS 1.6 game between the X-MAS, CLASSIC and CSGO CLASSY HLTVs every 5 minutes (the overlay shows which one is on screen). v3: switches in-game (restarts the game only once an hour) and relaunches it if it crashes, and restarts the live every 8h45m (before 9 hours). Shows the Radio IP-NET pause screen when the game has no picture."
 end
 
 function script_properties()
