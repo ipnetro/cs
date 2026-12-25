@@ -1,7 +1,7 @@
 #include <amxmodx>
 #include <amxmisc>
 #define PLUGIN  "YaPB Classy Player"
-#define VERSION "2.2"
+#define VERSION "2.3"
 #define AUTHOR  "Codex"
 #define MAX_SKINS 450
 #define TRADE_OFFER_COOLDOWN 600
@@ -13,6 +13,8 @@
 #define TASK_BOT_INIT 7300
 #define TASK_BOT_CRAFT 7600
 #define TASK_BOT_TRADE_REPLY 8100
+#define TASK_BOT_EQUIP 8400
+#define MAX_EQUIP_TRIES 60
 
 native force_user_login(id);
 native get_user_scraps(id);
@@ -91,6 +93,8 @@ new g_CvarDustbinMaxCost;
 new g_CvarContractMaxCost;
 new g_CvarDebug;
 new g_InitTries[33];
+new g_PendingSkin[33];
+new g_EquipTries[33];
 new g_LastAction[33];
 new g_LastGlobalAction;
 new g_CvarMinGap;
@@ -228,7 +232,9 @@ public client_putinserver(id)
         g_TradeReplyAttempts[id] = 0;
         remove_task(TASK_BOT_INIT + id);
         remove_task(TASK_BOT_CRAFT + id);
+        remove_task(TASK_BOT_EQUIP + id);
 
+        g_EquipTries[id] = 0;
         g_InitTries[id] = 0;
         g_LastAction[id] = 0;
         set_task(0.1, "InitBot", TASK_BOT_INIT + id);
@@ -241,6 +247,7 @@ public client_disconnected(id)
     remove_task(TASK_BOT_INIT + id);
     remove_task(TASK_BOT_CRAFT + id);
     remove_task(TASK_BOT_TRADE_REPLY + id);
+    remove_task(TASK_BOT_EQUIP + id);
     g_BotListedSkin[id] = -1;
     g_TradeReplyPending[id] = 0;
     g_TradeReplyAttempts[id] = 0;
@@ -1511,6 +1518,20 @@ EquipOwnedSkin(id, preferredSkin)
         return;
     }
 
+    // IP-NET 2.3: la skinurile M4A1 csgoclassy (SetUserSkin) scrie in arma din mana.
+    // Un bot mort nu are arma, iar set_member_s da eroare: echipam dupa ce reinvie.
+    if (weapon == CSW_M4A1 && (!is_user_alive(id) || !get_user_weapon(id)))
+    {
+        g_PendingSkin[id] = skin;
+        if (!task_exists(TASK_BOT_EQUIP + id) && g_EquipTries[id] < MAX_EQUIP_TRIES)
+        {
+            g_EquipTries[id]++;
+            set_task(5.0, "TaskEquipPending", TASK_BOT_EQUIP + id);
+        }
+        return;
+    }
+    g_EquipTries[id] = 0;
+
     // Intră prin opțiunea Inventar a meniului principal Classy.
     CallMainMenuAction(id, 0);
 
@@ -1545,6 +1566,16 @@ EquipOwnedSkin(id, preferredSkin)
     {
         menu_destroy(skinMenu);
     }
+}
+
+public TaskEquipPending(taskid)
+{
+    new id = taskid - TASK_BOT_EQUIP;
+    if (!is_user_connected(id) || !is_user_bot(id) || !is_user_logged(id) || !get_pcvar_num(g_CvarEnabled))
+    {
+        return;
+    }
+    EquipOwnedSkin(id, g_PendingSkin[id]);
 }
 
 public BotMenuDummy(id, menu, item)
