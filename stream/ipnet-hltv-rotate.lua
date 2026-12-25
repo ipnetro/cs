@@ -43,6 +43,53 @@ local function run(mode)
   end
 end
 
+-- Stuck live guard: OBS can say it is live while no frame leaves it any more
+-- (25 Dec 2026: the video card was reset and the frame counter stood still for over an hour).
+-- If the counter does not move for STALL_AFTER seconds, a hidden helper restarts OBS.
+-- Not counted: the first STALL_GRACE seconds of a live, and while OBS is reconnecting (internet down).
+local RESTART_HELPER = "C:\\Users\\cretzujtm\\Documents\\IPNET-OBS\\ipnet-obs-restart.ps1"
+local STALL_AFTER = 60
+local STALL_GRACE = 120
+local STALL_RETRY = 900      -- the helper also refuses to run twice in 15 minutes
+local auto_restart = true
+local stall = { since = nil, frames = nil, moved = nil, asked = nil }
+
+local function stalled_for(now, active, reconnecting, frames)
+  if not active or not frames then
+    stall.since, stall.frames, stall.moved = nil, nil, nil
+    return 0
+  end
+  stall.since = stall.since or now
+  if reconnecting or frames ~= stall.frames or now - stall.since < STALL_GRACE then
+    stall.frames, stall.moved = frames, now
+    return 0
+  end
+  return now - stall.moved
+end
+
+local function stall_guard()
+  local active, reconnecting, frames = obs.obs_frontend_streaming_active(), false, nil
+  if active then
+    local out = obs.obs_frontend_get_streaming_output()
+    if out then
+      frames = obs.obs_output_get_total_frames(out)
+      reconnecting = obs.obs_output_reconnecting(out)
+      obs.obs_output_release(out)
+    end
+  end
+  local now = os.time()
+  local secs = stalled_for(now, active, reconnecting, frames)
+  if secs < STALL_AFTER or not auto_restart then return end
+  if stall.asked and now - stall.asked < STALL_RETRY then return end
+  stall.asked = now
+  obs.script_log(obs.LOG_WARNING, "IP-NET live: no frame sent for " .. secs .. " s, restarting OBS")
+  local rc = kernel32.WinExec('"' .. POWERSHELL .. '" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "'
+    .. RESTART_HELPER .. '"', 0)
+  if rc <= 31 then
+    obs.script_log(obs.LOG_WARNING, "IP-NET live: could not start the restart helper, code " .. tonumber(rc))
+  end
+end
+
 local function live_guard()
   local now = os.time()
   if restart_at then
@@ -149,6 +196,7 @@ end
 
 local function tick()
   live_guard()
+  stall_guard()
   nosignal_guard()
   if not enabled then return end
   local slot = math.floor(os.time() / SLOT)
@@ -173,26 +221,30 @@ local function tick()
 end
 
 function script_description()
-  return "IP-NET: switches the CS 1.6 game between the X-MAS, CLASSIC and CSGO CLASSY HLTVs every 15 minutes (the overlay shows which one is on screen). v4: switches in-game and keeps the game in the back (restarts it only once an hour) and relaunches it if it crashes, and restarts the live every 8h45m (before 9 hours). Shows the Radio IP-NET pause screen when the game has no picture."
+  return "IP-NET: switches the CS 1.6 game between the X-MAS, CLASSIC and CSGO CLASSY HLTVs every 15 minutes (the overlay shows which one is on screen). v4: switches in-game and keeps the game in the back (restarts it only once an hour) and relaunches it if it crashes, and restarts the live every 8h45m (before 9 hours). Shows the Radio IP-NET pause screen when the game has no picture. Restarts OBS if it stops sending frames while live."
 end
 
 function script_properties()
   local p = obs.obs_properties_create()
   obs.obs_properties_add_bool(p, "enabled", "Rotate HLTVs")
+  obs.obs_properties_add_bool(p, "auto_restart", "Restart OBS when the live is stuck")
   return p
 end
 
 function script_defaults(settings)
   obs.obs_data_set_default_bool(settings, "enabled", true)
+  obs.obs_data_set_default_bool(settings, "auto_restart", true)
 end
 
 function script_update(settings)
   enabled = obs.obs_data_get_bool(settings, "enabled")
+  auto_restart = obs.obs_data_get_bool(settings, "auto_restart")
   last_slot = -1
 end
 
 function script_load(settings)
   enabled = obs.obs_data_get_bool(settings, "enabled")
+  auto_restart = obs.obs_data_get_bool(settings, "auto_restart")
   obs.obs_frontend_add_event_callback(on_event)
   obs.timer_add(tick, 5000)
 end
