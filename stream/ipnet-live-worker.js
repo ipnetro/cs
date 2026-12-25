@@ -3,6 +3,9 @@
 const SERVERS = { xmax: 'X-MAS', classic: 'CLASSIC', classy: 'CSGO CLASSY' };
 const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type' };
 const STALE_MS = 60000;
+// Kick loyalty rewards (BotRix points): what each reward gives in game
+const REWARDS = { credits: { v: 200, label: '200 credits' }, vip: { v: 3, label: 'VIP for 3 days' } };
+const REDEEM_TTL = 24 * 3600 * 1000;
 
 function txt(body, status = 200) { return new Response(body, { status, headers: { ...CORS, 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' } }); }
 function json(obj, status = 200) { return new Response(JSON.stringify(obj), { status, headers: { ...CORS, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' } }); }
@@ -18,11 +21,23 @@ export class LiveState {
       const srv = url.searchParams.get('srv');
       const data = await req.json();
       data.ts = Date.now();
+      if (Array.isArray(data.claimed) && data.claimed.length) { st.pending = (st.pending || []).filter(r => !data.claimed.includes(r.id)); st.saved = 0; }
+      delete data.claimed;
       st.servers[srv] = data;
       // persist at most once a minute (keeps storage writes low)
       if (!st.saved || Date.now() - st.saved > 60000) { st.saved = Date.now(); await this.ctx.storage.put('state', st); }
       const kick = await this.kick(st);
-      return txt('OK LIVE=' + (kick.live ? 1 : 0));
+      const now = Date.now();
+      st.pending = (st.pending || []).filter(r => now - r.ts < REDEEM_TTL);
+      return txt('OK LIVE=' + (kick.live ? 1 : 0) + '\n' + st.pending.map(r => ['R', r.id, r.t, r.v, r.n].join('|')).join('\n') + '\nEND');
+    }
+    if (url.pathname === '/redeem') {
+      const r = await req.json();
+      st.pending = (st.pending || []).filter(x => Date.now() - x.ts < REDEEM_TTL);
+      if (st.pending.length > 200) return txt('busy');
+      st.pending.push(r);
+      st.saved = Date.now(); await this.ctx.storage.put('state', st);
+      return txt('ok');
     }
     if (url.pathname === '/state') { await this.kick(st); return json(st); }
     return txt('not found', 404);
@@ -57,6 +72,17 @@ export default {
     if (p === '/push' && req.method === 'POST') {
       if (url.searchParams.get('k') !== env.PUSH_KEY || !SERVERS[url.searchParams.get('srv')]) return txt('forbidden', 403);
       return stub.fetch(new Request('https://do/push?srv=' + url.searchParams.get('srv'), { method: 'POST', body: await req.text() }));
+    }
+    if (p === '/redeem') {
+      if (url.searchParams.get('k') !== env.REDEEM_KEY) return txt('forbidden', 403);
+      const t = (url.searchParams.get('t') || '').toLowerCase(), rw = REWARDS[t];
+      const u = (url.searchParams.get('u') || 'viewer').slice(0, 40);
+      const n = (url.searchParams.get('n') || '').replace(/[|\r\n\t]/g, '').trim().slice(0, 31);
+      if (!rw) return txt('Unknown reward.');
+      if (!n || n === 'null') return txt(`@${u} type your in-game name after the command, e.g. !${t} YourName`);
+      const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+      await stub.fetch(new Request('https://do/redeem', { method: 'POST', body: JSON.stringify({ id, t, v: rw.v, n, u, ts: Date.now() }) }));
+      return txt(`@${u} ${rw.label} reserved for "${n}". Join any IP-NET server (135.181.177.123:27015/27016/27017) with exactly that name and a Steam ID within 24h to receive it.`);
     }
     if (p === '/badge.js') return new Response(BADGE_JS, { headers: { ...CORS, 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'public, max-age=300' } });
     const st = await (await stub.fetch('https://do/state')).json();
