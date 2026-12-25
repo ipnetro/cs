@@ -71,7 +71,16 @@ local function live_guard()
     return
   end
   if obs.obs_frontend_streaming_active() then
-    if not live_since then live_since = now end
+    if not live_since then
+      -- script (re)loaded mid-stream: estimate how long we've been live from the frame count
+      live_since = now
+      local out = obs.obs_frontend_get_streaming_output()
+      if out then
+        local frames = obs.obs_output_get_total_frames(out)
+        obs.obs_output_release(out)
+        if frames and frames > 0 then live_since = now - math.floor(frames / 30) end
+      end
+    end
     if now - live_since >= LIVE_MAX then
       obs.script_log(obs.LOG_INFO, "IP-NET live: 8h45m reached, restarting stream")
       live_since = nil
