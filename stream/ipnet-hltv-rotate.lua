@@ -1,14 +1,15 @@
 -- IP-NET: rotate the CS 1.6 game between the 3 HLTVs every few minutes.
 -- The slot is computed from the clock, the same way overlay.html does it,
 -- so the overlay always shows which server is on screen.
--- v2: GoldSrc leaks textures when it changes server many times ("Texture Overflow"
--- crash), so the game is restarted on every switch, and a watchdog relaunches it
+-- v4: switches inside the running game and keeps it behind the owner's windows.
+-- GoldSrc leaks textures when it changes server many times ("Texture Overflow" crash),
+-- so the game is fully restarted about once an hour, and a watchdog relaunches it
 -- if it is closed or shows a "Fatal Error" box.
 -- OBS: Tools > Scripts > + > pick this file.
 obs = obslua
 
-local SLOT = 300            -- seconds per server (must match SLOT in overlay.html)
-local RESTART_EVERY = 12     -- full game restart only every 12th switch (~1 h), else switch in-game (no focus steal)
+local SLOT = 900            -- seconds per server (must match SLOT in overlay.html)
+local RESTART_EVERY = 4      -- full game restart only every 4th switch (~1 h), else switch in-game (no focus steal)
 local switches = 0
 local WATCHDOG_EVERY = 60   -- seconds
 local SERVERS = {
@@ -23,46 +24,21 @@ local enabled = true
 local last_slot = -1
 local cur = 1
 local ticks = 0
-local bat = nil
-
--- All slow work (tasklist/taskkill/wait) runs in a detached, minimized cmd,
--- so the OBS video thread is never blocked.
-local BAT = [[
-@echo off
-set A=%1
-if /I "%2"=="check" goto check
-if /I "%2"=="switch" goto switch
-goto restart
-:switch
-rem game healthy: let Steam pass the connect to the running game (it stays in the background)
-tasklist /V /FI "IMAGENAME eq hl.exe" /FI "WINDOWTITLE eq Counter-Strike" /NH | find /I "hl.exe" >NUL || goto restart
-start "" steam://connect/%A%
-exit
-:check
-rem healthy = an hl.exe whose window is titled Counter-Strike (a hung/zombie hl.exe or a Fatal Error box is not)
-tasklist /V /FI "IMAGENAME eq hl.exe" /FI "WINDOWTITLE eq Counter-Strike" /NH | find /I "hl.exe" >NUL && exit
-:restart
-taskkill /IM hl.exe /F >NUL 2>&1
-ping -n 5 127.0.0.1 >NUL
-rem start hl.exe directly (steam://connect does nothing while Steam thinks a hung hl.exe still runs)
-cd /d "C:\Program Files (x86)\Steam\steamapps\common\Half-Life"
-start "" hl.exe -steam -game cstrike +connect %A%
-exit
-]]
-
-local function ensure_bat()
-  if bat then return bat end
-  local dir = os.getenv("TEMP") or "C:\\Windows\\Temp"
-  bat = dir .. "\\ipnet-hltv.bat"
-  local f = io.open(bat, "w")
-  if f then f:write(BAT) f:close() end
-  return bat
-end
+-- All slow work runs in ipnet-switch.ps1 (same folder), started completely hidden:
+-- a cmd window, even a minimized one, takes the focus from the owner's windows.
+local HELPER = "C:\\Users\\cretzujtm\\Documents\\IPNET-OBS\\ipnet-switch.ps1"
+local POWERSHELL = (os.getenv("SystemRoot") or "C:\\Windows") .. "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
+local ffi = require("ffi")
+pcall(ffi.cdef, "unsigned int WinExec(const char *cmd, unsigned int show);")
+local kernel32 = ffi.load("kernel32")
 
 local function run(mode)
   local s = SERVERS[cur]
-  os.execute('start "" /min "' .. ensure_bat() .. '" ' .. s.addr .. ' ' .. mode)
-  if mode ~= "check" then
+  local rc = kernel32.WinExec('"' .. POWERSHELL .. '" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "'
+    .. HELPER .. '" ' .. s.addr .. ' ' .. mode, 0)   -- 0 = SW_HIDE
+  if rc <= 31 then
+    obs.script_log(obs.LOG_WARNING, "IP-NET rotate: could not start the helper, code " .. tonumber(rc))
+  elseif mode ~= "check" then
     obs.script_log(obs.LOG_INFO, "IP-NET rotate: " .. mode .. " " .. s.name .. " HLTV " .. s.addr)
   end
 end
@@ -182,7 +158,7 @@ local function tick()
     cur = (slot % #SERVERS) + 1
     ticks = 0
     if first then
-      run("check")
+      run("switch")   -- after a (re)load, go to the server the overlay shows
     else
       switches = switches + 1
       run((switches % RESTART_EVERY == 0) and "restart" or "switch")
@@ -197,7 +173,7 @@ local function tick()
 end
 
 function script_description()
-  return "IP-NET: switches the CS 1.6 game between the X-MAS, CLASSIC and CSGO CLASSY HLTVs every 5 minutes (the overlay shows which one is on screen). v3: switches in-game (restarts the game only once an hour) and relaunches it if it crashes, and restarts the live every 8h45m (before 9 hours). Shows the Radio IP-NET pause screen when the game has no picture."
+  return "IP-NET: switches the CS 1.6 game between the X-MAS, CLASSIC and CSGO CLASSY HLTVs every 15 minutes (the overlay shows which one is on screen). v4: switches in-game and keeps the game in the back (restarts it only once an hour) and relaunches it if it crashes, and restarts the live every 8h45m (before 9 hours). Shows the Radio IP-NET pause screen when the game has no picture."
 end
 
 function script_properties()
