@@ -19,7 +19,7 @@
 #include <sockets>
 
 #define PLUGIN  "IP-NET Live"
-#define VERSION "1.0"
+#define VERSION "1.0.1"
 
 #define TASK_PUSH 7301
 #define TASK_POLL 7302
@@ -198,8 +198,9 @@ public push_status()
 		g_srvName, key, host, VERSION, blen, g_body);
 
 	new err;
-	g_sock = socket_open(host, 80, SOCKET_TCP, err, SOCK_NON_BLOCKING);
-	if (g_sock <= 0 || (err && err != SOCK_ERROR_OK))
+	g_sock = socket_open(host, 80, SOCKET_TCP, err, SOCK_NON_BLOCKING|SOCK_LIBC_ERRORS);
+	// non-blocking connect reports EINPROGRESS (115) while the connection is being made
+	if (g_sock <= 0 || (err && err != 115))
 	{
 		if (get_pcvar_num(g_cvDebug)) log_amx("[IP-NET Live] open failed err=%d", err);
 		g_sock = 0;
