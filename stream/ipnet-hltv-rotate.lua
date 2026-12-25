@@ -31,13 +31,13 @@ if /I "%2"=="connect" goto launch
 rem check mode
 tasklist /FI "IMAGENAME eq hl.exe" /NH | find /I "hl.exe" >NUL || goto launch
 tasklist /V /FI "IMAGENAME eq hl.exe" /FI "WINDOWTITLE eq Fatal Error" /NH | find /I "hl.exe" >NUL && goto restart
-exit /b
+exit
 :restart
 taskkill /IM hl.exe /F >NUL 2>&1
 ping -n 5 127.0.0.1 >NUL
 :launch
 start "" steam://connect/%A%
-exit /b
+exit
 ]]
 
 local function ensure_bat()
