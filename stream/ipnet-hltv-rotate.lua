@@ -29,17 +29,17 @@ local bat = nil
 local BAT = [[
 @echo off
 set A=%1
-if /I "%2"=="restart" goto restart
-if /I "%2"=="connect" goto launch
-rem check mode
-tasklist /FI "IMAGENAME eq hl.exe" /NH | find /I "hl.exe" >NUL || goto launch
-tasklist /V /FI "IMAGENAME eq hl.exe" /FI "WINDOWTITLE eq Fatal Error" /NH | find /I "hl.exe" >NUL && goto restart
-exit
+if /I "%2"=="check" goto check
+goto restart
+:check
+rem healthy = an hl.exe whose window is titled Counter-Strike (a hung/zombie hl.exe or a Fatal Error box is not)
+tasklist /V /FI "IMAGENAME eq hl.exe" /FI "WINDOWTITLE eq Counter-Strike" /NH | find /I "hl.exe" >NUL && exit
 :restart
 taskkill /IM hl.exe /F >NUL 2>&1
 ping -n 5 127.0.0.1 >NUL
-:launch
-start "" steam://connect/%A%
+rem start hl.exe directly (steam://connect does nothing while Steam thinks a hung hl.exe still runs)
+cd /d "C:\Program Files (x86)\Steam\steamapps\common\Half-Life"
+start "" hl.exe -steam -game cstrike +connect %A%
 exit
 ]]
 
@@ -174,7 +174,7 @@ local function tick()
     last_slot = slot
     cur = (slot % #SERVERS) + 1
     ticks = 0
-    run((RESTART_ON_SWITCH and not first) and "restart" or "connect")
+    run((RESTART_ON_SWITCH and not first) and "restart" or "check")
     return
   end
   ticks = ticks + 1
