@@ -15,6 +15,9 @@ local SERVERS = {
   { name = "CLASSIC",     addr = "135.181.177.123:27020" },
   { name = "CSGO CLASSY", addr = "135.181.177.123:27022" },
 }
+local LIVE_MAX = 8*3600 + 45*60   -- restart the live (Kick + YouTube) before 9 hours
+local live_since = nil
+local restart_at = nil
 local enabled = true
 local last_slot = -1
 local cur = 1
@@ -57,7 +60,36 @@ local function run(mode)
   end
 end
 
+local function live_guard()
+  local now = os.time()
+  if restart_at then
+    if now >= restart_at and not obs.obs_frontend_streaming_active() then
+      restart_at = nil
+      obs.script_log(obs.LOG_INFO, "IP-NET live: starting stream again")
+      obs.obs_frontend_streaming_start()
+    end
+    return
+  end
+  if obs.obs_frontend_streaming_active() then
+    if not live_since then live_since = now end
+    if now - live_since >= LIVE_MAX then
+      obs.script_log(obs.LOG_INFO, "IP-NET live: 8h45m reached, restarting stream")
+      live_since = nil
+      restart_at = now + 15
+      obs.obs_frontend_streaming_stop()
+    end
+  else
+    live_since = nil
+  end
+end
+
+local function on_event(ev)
+  if ev == obs.OBS_FRONTEND_EVENT_STREAMING_STARTED then live_since = os.time() end
+  if ev == obs.OBS_FRONTEND_EVENT_STREAMING_STOPPED and not restart_at then live_since = nil end
+end
+
 local function tick()
+  live_guard()
   if not enabled then return end
   local slot = math.floor(os.time() / SLOT)
   if slot ~= last_slot then
@@ -76,7 +108,7 @@ local function tick()
 end
 
 function script_description()
-  return "IP-NET: switches the CS 1.6 game between the X-MAS, CLASSIC and CSGO CLASSY HLTVs every 5 minutes (the overlay shows which one is on screen). v2: restarts the game on each switch and relaunches it if it crashes."
+  return "IP-NET: switches the CS 1.6 game between the X-MAS, CLASSIC and CSGO CLASSY HLTVs every 5 minutes (the overlay shows which one is on screen). v2: restarts the game on each switch and relaunches it if it crashes, and restarts the live every 8h45m (before 9 hours)."
 end
 
 function script_properties()
@@ -96,6 +128,7 @@ end
 
 function script_load(settings)
   enabled = obs.obs_data_get_bool(settings, "enabled")
+  obs.obs_frontend_add_event_callback(on_event)
   obs.timer_add(tick, 5000)
 end
 
