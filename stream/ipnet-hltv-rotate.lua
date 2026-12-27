@@ -18,6 +18,7 @@ local SERVERS = {
   { name = "CSGO CLASSY", addr = "135.181.177.123:27022" },
 }
 local LIVE_MAX = 8*3600 + 45*60   -- restart the live (Kick + YouTube) before 9 hours
+local LIVE_PAUSE = 120   -- seconds off air, so YouTube ends the old live (it needs about one minute)
 local live_since = nil
 local restart_at = nil
 local enabled = true
@@ -114,7 +115,7 @@ local function live_guard()
     if now - live_since >= LIVE_MAX then
       obs.script_log(obs.LOG_INFO, "IP-NET live: 8h45m reached, restarting stream")
       live_since = nil
-      restart_at = now + 15
+      restart_at = now + LIVE_PAUSE
       obs.obs_frontend_streaming_stop()
     end
   else
