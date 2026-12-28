@@ -1,7 +1,7 @@
 #include <amxmodx>
 #include <amxmisc>
 #define PLUGIN  "YaPB Classy Player"
-#define VERSION "2.6"
+#define VERSION "2.7"
 #define AUTHOR  "Codex"
 #pragma dynamic 16384
 #define MAX_SKINS 450
@@ -73,6 +73,9 @@ new g_SkinModel[MAX_SKINS][80];
 new g_SkinBody[MAX_SKINS];
 new bool:g_NoHltv;
 new g_DressWeapon[33];
+
+// Ordinea in care botul isi pune skinurile: intai armele folosite cel mai des
+new const g_DressOrder[] = { CSW_AK47, CSW_M4A1, CSW_AWP, CSW_USP, CSW_GLOCK18, CSW_DEAGLE, CSW_FAMAS, CSW_GALIL, CSW_KNIFE };
 new g_LastTradeOffer[33];
 new g_LastCoinflipOffer[33];
 new g_LastGift[33];
@@ -309,7 +312,7 @@ public InitBot(taskid)
     }
 
     ScheduleBotActivity(id);
-    g_DressWeapon[id] = 1;
+    g_DressWeapon[id] = 0;
     remove_task(TASK_BOT_DRESS + id);
     set_task(random_float(8.0, 40.0), "TaskDress", TASK_BOT_DRESS + id);
     TryRespondToHumanRequest(id);
@@ -324,19 +327,19 @@ public TaskDress(taskid)
     {
         return;
     }
-    for (new weapon = g_DressWeapon[id]; weapon <= 30; weapon++)
+    for (new i = g_DressWeapon[id]; i < sizeof g_DressOrder; i++)
     {
-        new skin = PickSkinForWeapon(id, weapon);
+        new skin = PickSkinForWeapon(id, g_DressOrder[i]);
         if (skin < 0)
         {
             continue;
         }
-        g_DressWeapon[id] = weapon + 1;
+        g_DressWeapon[id] = i + 1;
         set_task(random_float(3.0, 7.0), "TaskDress", taskid);
         EquipOwnedSkin(id, skin);
         return;
     }
-    g_DressWeapon[id] = 31;
+    g_DressWeapon[id] = sizeof g_DressOrder;
 }
 
 // Skinul de pus la arma asta, sau -1 daca nu are, ori are deja unul bun
@@ -368,12 +371,76 @@ PickSkinForWeapon(id, weapon)
         }
         owned = i;
     }
-    return (owned >= 0 && canSwap) ? SwapForVisibleSkin(id, owned) : -1;
+    if (!canSwap)
+    {
+        return -1;
+    }
+    if (owned < 0)
+    {
+        owned = FindSpareSkin(id);
+    }
+    return owned >= 0 ? SwapToWeapon(id, owned, weapon) : -1;
+}
+
+// IP-NET 2.7: un skin pe care botul il are degeaba: al doilea la aceeasi arma sau la o arma fara skinuri vizibile.
+// Numarul total de skinuri al botului ramane acelasi.
+FindSpareSkin(id)
+{
+    new total[32], bool:shown[32];
+    for (new i = 0; i < g_SkinCount; i++)
+    {
+        new w = g_SkinWeapon[i];
+        if (w < 1 || w > 30)
+        {
+            continue;
+        }
+        total[w] += max(0, get_user_skins(id, i));
+        shown[w] = shown[w] || IsVisibleSkin(i);
+    }
+    new start = random_num(0, max(0, g_SkinCount - 1));
+    for (new offset = 0; offset < g_SkinCount; offset++)
+    {
+        new i = (start + offset) % g_SkinCount;
+        new w = g_SkinWeapon[i], have = get_user_skins(id, i);
+        if (w < 1 || w > 30 || have <= 0)
+        {
+            continue;
+        }
+        if (shown[w] && total[w] < 2)
+        {
+            continue;
+        }
+        if (have > 1 || getWeaponSkinId(id, w) != i)
+        {
+            return i;
+        }
+    }
+    return -1;
+}
+
+SwapToWeapon(id, skin, weapon)
+{
+    new list[MAX_SKINS], count;
+    for (new i = 0; i < g_SkinCount; i++)
+    {
+        if (g_SkinWeapon[i] == weapon && IsVisibleSkin(i))
+        {
+            list[count++] = i;
+        }
+    }
+    if (!count)
+    {
+        return -1;
+    }
+    new pick = list[random_num(0, count - 1)];
+    set_user_skins(id, skin, max(0, get_user_skins(id, skin) - 1));
+    set_user_skins(id, pick, get_user_skins(id, pick) + 1);
+    return pick;
 }
 
 public CmdBotStatus()
 {
-    new bots, logged, active;
+    new bots, logged, active, name[32], line[160];
     for (new id = 1; id <= 32; id++)
     {
         if (!is_user_connected(id) || !is_user_bot(id))
@@ -389,6 +456,19 @@ public CmdBotStatus()
         {
             active++;
         }
+        // Ce are botul: cate skinuri in total si numarul skinului pus la fiecare arma
+        new owned;
+        for (new i = 0; i < g_SkinCount; i++)
+        {
+            owned += max(0, get_user_skins(id, i));
+        }
+        get_user_name(id, name, charsmax(name));
+        line[0] = 0;
+        for (new i = 0; i < sizeof g_DressOrder; i++)
+        {
+            format(line, charsmax(line), "%s %d", line, getWeaponSkinId(id, g_DressOrder[i]));
+        }
+        server_print("[bot] %s | are %d | ak m4 awp usp glock deagle famas galil cutit:%s", name, owned, line);
     }
     server_print("[YaPB Classy] boti %d, logati %d, cu activitate %d", bots, logged, active);
     log_amx("[bot] status: boti %d, logati %d, cu activitate %d", bots, logged, active);
