@@ -1,7 +1,7 @@
 #include <amxmodx>
 #include <amxmisc>
 #define PLUGIN  "YaPB Classy Player"
-#define VERSION "2.5.1"
+#define VERSION "2.6"
 #define AUTHOR  "Codex"
 #pragma dynamic 16384
 #define MAX_SKINS 450
@@ -16,6 +16,7 @@
 #define TASK_BOT_TRADE_REPLY 8100
 #define TASK_BOT_EQUIP 8400
 #define MAX_EQUIP_TRIES 60
+#define TASK_BOT_DRESS 8700
 
 native force_user_login(id);
 native get_user_scraps(id);
@@ -71,6 +72,7 @@ new g_SkinCost[MAX_SKINS];
 new g_SkinModel[MAX_SKINS][80];
 new g_SkinBody[MAX_SKINS];
 new bool:g_NoHltv;
+new g_DressWeapon[33];
 new g_LastTradeOffer[33];
 new g_LastCoinflipOffer[33];
 new g_LastGift[33];
@@ -240,7 +242,7 @@ public client_putinserver(id)
         g_BotListedSkin[id] = -1;
         g_TradeReplyPending[id] = 0;
         g_TradeReplyAttempts[id] = 0;
-        remove_task(TASK_BOT_INIT + id);
+        remove_task(TASK_BOT_INIT + id), remove_task(TASK_BOT_DRESS + id);
         remove_task(TASK_BOT_CRAFT + id);
         remove_task(TASK_BOT_EQUIP + id);
 
@@ -256,7 +258,7 @@ public client_putinserver(id)
 
 public client_disconnected(id)
 {
-    remove_task(TASK_BOT_INIT + id);
+    remove_task(TASK_BOT_INIT + id), remove_task(TASK_BOT_DRESS + id);
     remove_task(TASK_BOT_CRAFT + id);
     remove_task(TASK_BOT_TRADE_REPLY + id);
     remove_task(TASK_BOT_EQUIP + id);
@@ -307,7 +309,66 @@ public InitBot(taskid)
     }
 
     ScheduleBotActivity(id);
+    g_DressWeapon[id] = 1;
+    remove_task(TASK_BOT_DRESS + id);
+    set_task(random_float(8.0, 40.0), "TaskDress", TASK_BOT_DRESS + id);
     TryRespondToHumanRequest(id);
+}
+
+// IP-NET 2.6: dupa login botul isi pune skinurile pe care le are deja, cate o arma la cateva secunde.
+// Daca la o arma are doar skinuri care nu se vad pe HLTV, schimba unul cu unul din lista.
+public TaskDress(taskid)
+{
+    new id = taskid - TASK_BOT_DRESS;
+    if (!is_user_connected(id) || !is_user_bot(id) || !is_user_logged(id) || !get_pcvar_num(g_CvarEnabled))
+    {
+        return;
+    }
+    for (new weapon = g_DressWeapon[id]; weapon <= 30; weapon++)
+    {
+        new skin = PickSkinForWeapon(id, weapon);
+        if (skin < 0)
+        {
+            continue;
+        }
+        g_DressWeapon[id] = weapon + 1;
+        set_task(random_float(3.0, 7.0), "TaskDress", taskid);
+        EquipOwnedSkin(id, skin);
+        return;
+    }
+    g_DressWeapon[id] = 31;
+}
+
+// Skinul de pus la arma asta, sau -1 daca nu are, ori are deja unul bun
+PickSkinForWeapon(id, weapon)
+{
+    new selected = getWeaponSkinId(id, weapon);
+    if (0 <= selected < g_SkinCount && IsVisibleSkin(selected))
+    {
+        return -1;
+    }
+    new owned = -1, bool:canSwap = false;
+    new start = random_num(0, max(0, g_SkinCount - 1));
+    for (new offset = 0; offset < g_SkinCount; offset++)
+    {
+        new i = (start + offset) % g_SkinCount;
+        if (g_SkinWeapon[i] != weapon)
+        {
+            continue;
+        }
+        new bool:ok = IsVisibleSkin(i);
+        canSwap = canSwap || ok;
+        if (get_user_skins(id, i) <= 0)
+        {
+            continue;
+        }
+        if (ok)
+        {
+            return i;
+        }
+        owned = i;
+    }
+    return (owned >= 0 && canSwap) ? SwapForVisibleSkin(id, owned) : -1;
 }
 
 public CmdBotStatus()
