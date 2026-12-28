@@ -27,7 +27,7 @@
  * 1.5: skinurile se văd și pe HLTV. Clientul conectat la HLTV nu primește v_model de la server, ci îl
  *      calculează din p_model (".../p_x.mdl" -> ".../v_x.mdl"). De aceea fiecare skin are acum și un p_ cu
  *      același nume (copie după p_ standard, făcută automat de plugin dacă lipsește).
- *      Boții primesc skin la toate armele folosite, la prima moarte, și îl păstrează și pe harta următoare
+ *      Boții craftează câte un skin la fiecare moarte, pentru armele folosite, și îl păstrează și pe harta următoare
  *      (data/webpanel/botskins.tsv). Chance/gap se aplică doar când schimbă un skin pe care îl au deja.
  *      Cvar nou: ipnet_skins_bots_announce_gap 90. Comandă server: ipnet_skins_status
  *
@@ -567,6 +567,11 @@ random_skin_for(w)
 	return nc ? cand[random_num(0, nc - 1)] : -1;
 }
 
+is_pistol(w)
+{
+	return w == CSW_GLOCK18 || w == CSW_USP || w == CSW_DEAGLE || w == CSW_P228 || w == CSW_ELITE || w == CSW_FIVESEVEN;
+}
+
 public fw_killed(victim, attacker, shouldgib)
 {
 	if (victim < 1 || victim > 32 || !is_user_bot(victim) || !get_pcvar_num(g_pBots) || !g_bsCount) return HAM_IGNORED;
@@ -582,16 +587,19 @@ public bot_pick_skin(id)
 	new owned[31], no = 0;
 	get_user_name(id, name, charsmax(name));
 
-	// armele folosite care nu au inca skin
+	// crafteaza cate un skin la fiecare moarte, pentru o arma folosita care nu are inca (primara > pistol > cutit)
+	new best = -1, bestRank = 0, rank;
 	for (new w = 1; w <= 30; w++)
 	{
 		if (!(used & (1 << w))) continue;
 		formatex(key, charsmax(key), "%s|%d", name, w);
 		if (TrieGetString(g_bv, key, cur, charsmax(cur))) { owned[no++] = w; continue; }
-		if ((i = random_skin_for(w)) == -1) continue;
-		set_bot_skin(name, i);
-		if (say == -1 || w != CSW_KNIFE) say = i;
+		rank = w == CSW_KNIFE ? 1 : (is_pistol(w) ? 2 : 3);
+		if (rank <= bestRank || (i = random_skin_for(w)) == -1) continue;
+		best = i;
+		bestRank = rank;
 	}
+	if (best != -1) { set_bot_skin(name, best); say = best; }
 
 	// din cand in cand schimba un skin pe care il are deja
 	if (say == -1 && no && random_num(1, 100) <= get_pcvar_num(g_pBotChance)
@@ -611,7 +619,7 @@ public bot_pick_skin(id)
 	if (get_pcvar_num(g_pBotAnnounce) && now - g_botLastSay >= get_pcvar_num(g_pBotSayGap))
 	{
 		g_botLastSay = now;
-		client_print(0, print_chat, "[IP-NET] %s si-a echipat skin-ul %s. Vrei si tu? Scrie /skins", name, g_bsName[say]);
+		client_print(0, print_chat, "[IP-NET] %s a craftat skin-ul %s. Vrei si tu? Scrie /skins", name, g_bsName[say]);
 	}
 }
 
