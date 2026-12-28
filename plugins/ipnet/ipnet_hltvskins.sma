@@ -21,7 +21,7 @@
 #include <fakemeta>
 
 #define PLUGIN  "IP-NET HLTV Skins"
-#define VERSION "2.0"
+#define VERSION "2.1"
 #define AUTHOR  "IP-NET"
 
 #define MODEL_LIMIT 512
@@ -30,7 +30,7 @@
 
 enum _:Skin { S_USE, S_WEAPON, S_V[96] };
 
-new Array:g_skins, Trie:g_p, Trie:g_use;
+new Array:g_skins, Array:g_all, Trie:g_p, Trie:g_use;
 new g_dir[128], g_map[64], g_mapFile[192];
 new g_count, g_skipped, g_budget, g_maxIndex, g_total, g_pOn, bool:g_blocked;
 new g_lastV[33], g_lastW[33];
@@ -40,6 +40,7 @@ public plugin_precache()
 	g_p = TrieCreate();
 	g_use = TrieCreate();
 	g_skins = ArrayCreate(Skin);
+	g_all = ArrayCreate(128);
 	register_forward(FM_PrecacheModel, "fw_precache_model", 1);
 
 	get_datadir(g_dir, charsmax(g_dir));
@@ -61,7 +62,8 @@ public plugin_precache()
 	parse(line, total, charsmax(total), state_, charsmax(state_));
 	g_total = str_to_num(total);
 
-	if (!equal(state_, "ok"))
+	if (equal(state_, "ok")) return;      // numărat de 2.0, care nu vedea toate modelele
+	if (!equal(state_, "ok2"))
 	{
 		g_blocked = true;
 		save_map("blocked");
@@ -117,6 +119,8 @@ load_skins()
 		if (line[0] != '"' || contain(line, ".mdl") == -1) continue;
 		body[0] = 0;
 		parse(line, a, charsmax(a), b, charsmax(b), c, charsmax(c), junk, charsmax(junk), junk, charsmax(junk), junk, charsmax(junk), body, charsmax(body));
+		if (equal(b, "models/", 7)) ArrayPushString(g_all, b);
+		else if (equal(c, "models/", 7)) ArrayPushString(g_all, c);
 		if (equal(b, "models/", 7)) list_skin(str_to_num(a), b);                     // [DEFAULT]
 		else if (equal(c, "models/", 7) && equal(body, "-1")) list_skin(str_to_num(a), c);
 	}
@@ -213,9 +217,18 @@ public plugin_cfg()
 		idx = pev(e, pev_modelindex);
 		if (idx > g_maxIndex && idx < MODEL_LIMIT) g_maxIndex = idx;
 	}
+	// Skinurile puse de csgoclassy nu trec nici ele prin forward. Le cerem indexul; sunt deja încărcate de csgoclassy.
+	new model[128];
+	for (new i = 0; i < ArraySize(g_all); i++)
+	{
+		ArrayGetString(g_all, i, model, charsmax(model));
+		if (!file_exists(model)) continue;
+		idx = precache_model(model);
+		if (idx > g_maxIndex) g_maxIndex = idx;
+	}
 	// Se păstrează cel mai mare număr văzut pe harta asta
 	g_total = max(g_total, g_maxIndex + 1 - g_count);
-	save_map(g_blocked ? "blocked" : "ok");
+	save_map(g_blocked ? "blocked" : "ok2");
 	log_amx("[hltvskins] %s: %d modele fara p_, %d p_ adaugate, %d sarite", g_map, g_total, g_count, g_skipped);
 }
 
