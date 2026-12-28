@@ -1,5 +1,5 @@
 /*
- * IP-NET HLTV Skins 4.1: skinurile csgoclassy se văd și pe HLTV (AMX Mod X 1.10)
+ * IP-NET HLTV Skins 4.2: skinurile csgoclassy se văd și pe HLTV (AMX Mod X 1.10)
  *
  * Clientul conectat la HLTV nu primește v_model de la server. Îl calculează din p_model:
  *   ".../p_x.mdl" -> ".../v_x.mdl", iar ambele trebuie să fie precache.
@@ -28,7 +28,7 @@
 #pragma dynamic 32768
 
 #define PLUGIN  "IP-NET HLTV Skins"
-#define VERSION "4.1"
+#define VERSION "4.2"
 #define AUTHOR  "IP-NET"
 
 #define MODEL_LIMIT 512
@@ -46,7 +46,7 @@ new Trie:g_src;             // v_ din mână -> v_ [DEFAULT] sau el însuși
 new Trie:g_bodies;          // v_ cu mai multe skinuri -> câte are
 new g_dir[128], g_map[64], g_mapFile[192];
 new g_count, g_skipped, g_budget, g_total, g_pOn, bool:g_blocked;
-new g_lastV[33], g_lastW[33], g_lastB[33];
+new g_lastV[33], g_lastW[33], g_lastB[33], g_body[33];   // g_body: body-ul trimis ultima dată jucătorului (SVC_WEAPONANIM)
 
 public plugin_precache()
 {
@@ -319,6 +319,7 @@ public plugin_init()
 	g_pOn = register_cvar("ipnet_hltvskins", "1");
 	register_srvcmd("ipnet_hltvskins_status", "cmd_status");
 	register_forward(FM_PlayerPostThink, "fw_postthink", 1);
+	register_message(SVC_WEAPONANIM, "msg_weaponanim");
 }
 
 public plugin_cfg()
@@ -362,7 +363,7 @@ bool:hand_p(id, p[], len, bool:count)
 	if (!vm[0]) return false;
 	if (TrieGetCell(g_bodies, vm, n))
 	{
-		formatex(key, charsmax(key), "%s#%d", vm, max(0, pev(id, pev_body)) % n);
+		formatex(key, charsmax(key), "%s#%d", vm, g_body[id] % n);
 		if (count) count_use(key);
 		if (TrieGetString(g_p, key, p, len)) return true;
 	}
@@ -376,12 +377,20 @@ public client_putinserver(id)
 	g_lastV[id] = 0;
 	g_lastW[id] = 0;
 	g_lastB[id] = -1;
+	g_body[id] = 0;
+}
+
+// Exact ce primește pe server jucătorul: animația și numărul skinului din fișier
+public msg_weaponanim(msg, dest, id)
+{
+	if (1 <= id <= 32) g_body[id] = max(0, get_msg_arg_int(2));
+	return PLUGIN_CONTINUE;
 }
 
 public fw_postthink(id)
 {
 	if (id < 1 || id > 32) return FMRES_IGNORED;
-	new v = pev(id, pev_viewmodel), w = pev(id, pev_weaponmodel), b = pev(id, pev_body);
+	new v = pev(id, pev_viewmodel), w = pev(id, pev_weaponmodel), b = g_body[id];
 	if (v == g_lastV[id] && w == g_lastW[id] && b == g_lastB[id]) return FMRES_IGNORED;
 	new bool:changed = (v != g_lastV[id] || b != g_lastB[id]);
 	g_lastV[id] = v;
@@ -411,7 +420,7 @@ public cmd_status()
 			ok++;
 			if (!TrieKeyExists(g_bodies, vm) || contain(p, "/hltv/") != -1) exact++;
 		}
-		else server_print("[hltvskins] standard: %s#%d %s", vm, pev(players[i], pev_body), wm);
+		else server_print("[hltvskins] standard: %s#%d %s", vm, g_body[players[i]], wm);
 	}
 	save_use();
 	server_print("[hltvskins] %s %s: vii %d, vizibili pe HLTV %d, exact ca pe server %d; sarite %d, modele %d+%d/512%s",
