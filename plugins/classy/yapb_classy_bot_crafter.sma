@@ -1,7 +1,7 @@
 #include <amxmodx>
 #include <amxmisc>
 #define PLUGIN  "YaPB Classy Player"
-#define VERSION "2.7"
+#define VERSION "2.8"
 #define AUTHOR  "Codex"
 #pragma dynamic 16384
 #define MAX_SKINS 450
@@ -17,11 +17,15 @@
 #define TASK_BOT_EQUIP 8400
 #define MAX_EQUIP_TRIES 60
 #define TASK_BOT_DRESS 8700
+#define TASK_SAVE_BOTS 9000
 
 native force_user_login(id);
 native get_user_scraps(id);
 native get_user_cases(id);
 native get_user_keys(id);
+native set_user_scraps(id, amount);
+native set_user_cases(id, amount);
+native set_user_keys(id, amount);
 native get_user_money(id);
 native set_user_money(id, amount);
 native get_user_skins(id, skinid);
@@ -73,6 +77,12 @@ new g_SkinModel[MAX_SKINS][80];
 new g_SkinBody[MAX_SKINS];
 new bool:g_NoHltv;
 new g_DressWeapon[33];
+
+// IP-NET 2.8: csgoclassy nu salveaza inventarul botilor (client_disconnected iese la boti), asa ca se pierdea
+// la fiecare schimbare de harta. Il tinem aici, dupa numele botului, si in data/ipnet_botskins.txt.
+new Trie:g_Saved;
+new bool:g_Restored[33];
+new g_SaveFile[160];
 
 // Ordinea in care botul isi pune skinurile: intai armele folosite cel mai des
 new const g_DressOrder[] = { CSW_AK47, CSW_M4A1, CSW_AWP, CSW_USP, CSW_GLOCK18, CSW_DEAGLE, CSW_FAMAS, CSW_GALIL, CSW_KNIFE };
@@ -198,6 +208,132 @@ public plugin_cfg()
     }
 
     LoadSkinWeaponIds();
+    LoadSavedBots();
+    set_task(30.0, "SaveBots", TASK_SAVE_BOTS, .flags = "b");
+}
+
+// Fisierul: prima linie = numarul de skinuri din csgoclassy.ini, apoi "nume" "scraps cutii chei skin:bucati ..."
+LoadSavedBots()
+{
+    g_Saved = TrieCreate();
+    get_datadir(g_SaveFile, charsmax(g_SaveFile));
+    add(g_SaveFile, charsmax(g_SaveFile), "/ipnet_botskins.txt");
+    new f = fopen(g_SaveFile, "rt");
+    if (!f)
+    {
+        return;
+    }
+    static line[1100], data[1024];
+    new name[32];
+    fgets(f, line, charsmax(line));
+    if (str_to_num(line) != g_SkinCount)
+    {
+        // Lista de skinuri s-a schimbat, numerele nu mai corespund
+        fclose(f);
+        log_amx("[bot] ipnet_botskins.txt este pentru alta lista de skinuri, nu il folosesc");
+        return;
+    }
+    while (!feof(f))
+    {
+        fgets(f, line, charsmax(line));
+        trim(line);
+        if (parse(line, name, charsmax(name), data, charsmax(data)) == 2)
+        {
+            TrieSetString(g_Saved, name, data);
+        }
+    }
+    fclose(f);
+}
+
+bool:BotKey(id, name[], len)
+{
+    get_user_name(id, name, len);
+    replace_all(name, len, "^"", "'");
+    return name[0] != 0;
+}
+
+RestoreBot(id)
+{
+    if (g_Restored[id])
+    {
+        return;
+    }
+    g_Restored[id] = true;
+    static data[1024], part[16], amount[8];
+    new name[32], field;
+    if (!g_Saved || !BotKey(id, name, charsmax(name)) || !TrieGetString(g_Saved, name, data, charsmax(data)))
+    {
+        return;
+    }
+    while (data[0])
+    {
+        strtok(data, part, charsmax(part), data, charsmax(data), ' ');
+        new value = str_to_num(part);
+        switch (field++)
+        {
+            case 0: if (value > get_user_scraps(id)) set_user_scraps(id, value);
+            case 1: if (value > get_user_cases(id)) set_user_cases(id, value);
+            case 2: if (value > get_user_keys(id)) set_user_keys(id, value);
+            default:
+            {
+                new skin[8];
+                strtok(part, skin, charsmax(skin), amount, charsmax(amount), ':');
+                value = str_to_num(skin);
+                if (0 <= value < g_SkinCount && str_to_num(amount) > get_user_skins(id, value))
+                {
+                    set_user_skins(id, value, str_to_num(amount));
+                }
+            }
+        }
+    }
+}
+
+public SaveBots()
+{
+    static data[1024];
+    new name[32], bool:any;
+    for (new id = 1; id <= 32; id++)
+    {
+        if (!g_Restored[id] || !is_user_connected(id) || !is_user_bot(id) || !is_user_logged(id) || !BotKey(id, name, charsmax(name)))
+        {
+            continue;
+        }
+        new len = formatex(data, charsmax(data), "%d %d %d", get_user_scraps(id), get_user_cases(id), get_user_keys(id));
+        for (new i = 0; i < g_SkinCount && len < charsmax(data) - 12; i++)
+        {
+            new have = get_user_skins(id, i);
+            if (have > 0)
+            {
+                len += formatex(data[len], charsmax(data) - len, " %d:%d", i, have);
+            }
+        }
+        TrieSetString(g_Saved, name, data);
+        any = true;
+    }
+    if (!any)
+    {
+        return;
+    }
+    new tmp[170];
+    formatex(tmp, charsmax(tmp), "%s.tmp", g_SaveFile);
+    new f = fopen(tmp, "wt");
+    if (!f)
+    {
+        return;
+    }
+    fprintf(f, "%d^n", g_SkinCount);
+    new TrieIter:it = TrieIterCreate(g_Saved);
+    while (!TrieIterEnded(it))
+    {
+        TrieIterGetKey(it, name, charsmax(name));
+        TrieIterGetString(it, data, charsmax(data));
+        fprintf(f, "^"%s^" ^"%s^"^n", name, data);
+        TrieIterNext(it);
+    }
+    TrieIterDestroy(it);
+    fclose(f);
+    delete_file(g_SaveFile);
+    rename_file(tmp, g_SaveFile, 1);
 }
 
 public OnShowMenu(messageId, messageDest, id)
@@ -249,6 +385,7 @@ public client_putinserver(id)
         remove_task(TASK_BOT_CRAFT + id);
         remove_task(TASK_BOT_EQUIP + id);
 
+        g_Restored[id] = false;
         g_EquipTries[id] = 0;
         g_InitTries[id] = 0;
         // IP-NET 2.4: fiecare bot porneste din alt punct al pauzei lui, nu toti odata dupa schimbarea hartii.
@@ -265,6 +402,7 @@ public client_disconnected(id)
     remove_task(TASK_BOT_CRAFT + id);
     remove_task(TASK_BOT_TRADE_REPLY + id);
     remove_task(TASK_BOT_EQUIP + id);
+    g_Restored[id] = false;
     g_BotListedSkin[id] = -1;
     g_TradeReplyPending[id] = 0;
     g_TradeReplyAttempts[id] = 0;
@@ -327,6 +465,7 @@ public TaskDress(taskid)
     {
         return;
     }
+    RestoreBot(id);
     for (new i = g_DressWeapon[id]; i < sizeof g_DressOrder; i++)
     {
         new skin = PickSkinForWeapon(id, g_DressOrder[i]);
@@ -531,6 +670,12 @@ public CraftForBot(taskid)
     new id = taskid - TASK_BOT_CRAFT;
     if (!is_user_connected(id) || !is_user_bot(id) || !get_pcvar_num(g_CvarEnabled))
     {
+        return;
+    }
+
+    if (!g_Restored[id])
+    {
+        set_task(10.0, "CraftForBot", taskid);
         return;
     }
 
