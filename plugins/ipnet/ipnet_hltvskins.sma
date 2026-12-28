@@ -1,5 +1,5 @@
 /*
- * IP-NET HLTV Skins 4.2: skinurile csgoclassy se văd și pe HLTV (AMX Mod X 1.10)
+ * IP-NET HLTV Skins 4.3: skinurile csgoclassy se văd și pe HLTV (AMX Mod X 1.10)
  *
  * Clientul conectat la HLTV nu primește v_model de la server. Îl calculează din p_model:
  *   ".../p_x.mdl" -> ".../v_x.mdl", iar ambele trebuie să fie precache.
@@ -27,8 +27,10 @@
 
 #pragma dynamic 32768
 
+native getWeaponSkinId(id, weaponid);   // csgoclassy: numărul skinului ales, -1 fără skin
+
 #define PLUGIN  "IP-NET HLTV Skins"
-#define VERSION "4.2"
+#define VERSION "4.3"
 #define AUTHOR  "IP-NET"
 
 #define MODEL_LIMIT 512
@@ -46,7 +48,8 @@ new Trie:g_src;             // v_ din mână -> v_ [DEFAULT] sau el însuși
 new Trie:g_bodies;          // v_ cu mai multe skinuri -> câte are
 new g_dir[128], g_map[64], g_mapFile[192];
 new g_count, g_skipped, g_budget, g_total, g_pOn, bool:g_blocked;
-new g_lastV[33], g_lastW[33], g_lastB[33], g_body[33];   // g_body: body-ul trimis ultima dată jucătorului (SVC_WEAPONANIM)
+new g_lastV[33], g_lastW[33], g_lastB[33], g_body[33], Float:g_next[33];
+new Array:g_idBody;   // skinurile în ordinea csgoclassy
 
 public plugin_precache()
 {
@@ -56,6 +59,7 @@ public plugin_precache()
 	g_src = TrieCreate();
 	g_bodies = TrieCreate();
 	g_skins = ArrayCreate(Skin);
+	g_idBody = ArrayCreate(1);
 
 	get_datadir(g_dir, charsmax(g_dir));
 	add(g_dir, charsmax(g_dir), "/ipnet_hltvskins");
@@ -145,7 +149,7 @@ load_first()
 
 load_skins()
 {
-	new path[160], line[256], a[8], b[128], c[128], def[31][96], model[96], n;
+	new path[160], line[256], a[8], b[128], c[128], def[31][96], model[96], junk[8], body[8], n;
 	new Trie:lines = TrieCreate(), Array:models = ArrayCreate(96), Array:weapons = ArrayCreate(1);
 	get_configsdir(path, charsmax(path));
 	add(path, charsmax(path), "/csgoclassy/csgoclassy.ini");
@@ -156,7 +160,9 @@ load_skins()
 		fgets(f, line, charsmax(line));
 		trim(line);
 		if (line[0] != '"' || contain(line, ".mdl") == -1) continue;
-		parse(line, a, charsmax(a), b, charsmax(b), c, charsmax(c));
+		body[0] = 0;
+		parse(line, a, charsmax(a), b, charsmax(b), c, charsmax(c), junk, charsmax(junk), junk, charsmax(junk), body, charsmax(body));
+		if (!equal(b, "models/", 7)) ArrayPushCell(g_idBody, str_to_num(body));
 		new w = str_to_num(a);
 		if (w < 1 || w > 30) continue;
 		if (equal(b, "models/", 7))                 // [DEFAULT]
@@ -301,7 +307,11 @@ public plugin_natives()
 {
 	register_library("ipnet_hltvskins");
 	register_native("ipnet_hltv_skin", "native_skin");
+	set_native_filter("native_filter");
 }
+
+public native_filter(const name[], index, trap)
+	return equal(name, "getWeaponSkinId") ? PLUGIN_HANDLED : PLUGIN_CONTINUE;
 
 public native_skin(plugin, params)
 {
@@ -319,7 +329,6 @@ public plugin_init()
 	g_pOn = register_cvar("ipnet_hltvskins", "1");
 	register_srvcmd("ipnet_hltvskins_status", "cmd_status");
 	register_forward(FM_PlayerPostThink, "fw_postthink", 1);
-	register_message(SVC_WEAPONANIM, "msg_weaponanim");
 }
 
 public plugin_cfg()
@@ -378,19 +387,27 @@ public client_putinserver(id)
 	g_lastW[id] = 0;
 	g_lastB[id] = -1;
 	g_body[id] = 0;
+	g_next[id] = 0.0;
 }
 
-// Exact ce primește pe server jucătorul: animația și numărul skinului din fișier
-public msg_weaponanim(msg, dest, id)
+// Numărul din fișier al skinului ales de jucător la arma din mână
+update_body(id)
 {
-	if (1 <= id <= 32) g_body[id] = max(0, get_msg_arg_int(2));
-	return PLUGIN_CONTINUE;
+	new skin = -1, weapon = get_user_weapon(id);
+	if (weapon) skin = getWeaponSkinId(id, weapon);
+	g_body[id] = (0 <= skin < ArraySize(g_idBody)) ? max(0, ArrayGetCell(g_idBody, skin)) : 0;
 }
 
 public fw_postthink(id)
 {
 	if (id < 1 || id > 32) return FMRES_IGNORED;
-	new v = pev(id, pev_viewmodel), w = pev(id, pev_weaponmodel), b = g_body[id];
+	new Float:now = get_gametime(), v = pev(id, pev_viewmodel), w = pev(id, pev_weaponmodel);
+	if ((v != g_lastV[id] || now >= g_next[id]) && is_user_alive(id))
+	{
+		g_next[id] = now + 0.3;
+		update_body(id);
+	}
+	new b = g_body[id];
 	if (v == g_lastV[id] && w == g_lastW[id] && b == g_lastB[id]) return FMRES_IGNORED;
 	new bool:changed = (v != g_lastV[id] || b != g_lastB[id]);
 	g_lastV[id] = v;
