@@ -34,6 +34,10 @@
  * 1.6: alte pluginuri (ex. gm_weapon_models pe classic) puneau modelele lor peste skin imediat după ce arma
  *      era scoasă. Acum skinul e pus la loc de fiecare dată când se schimbă modelul (CurWeapon + PostThink).
  *
+ * 1.7: fișierele p_ pentru HLTV sunt OPRITE implicit. HLTV nu le dă spectatorilor care nu le au, iar jocul lor
+ *      se deconectează ("Cannot continue without model"). Se pornesc doar dacă există configs/ipnet_skins_hltv.ini,
+ *      după ce toți cei care se uită pe HLTV au fișierele. Fără ele, skinurile se văd doar în joc.
+ *
  * Modelele noi se încarcă doar la schimbarea hărții (limitare CS 1.6: precache).
  * Module: cstrike, fakemeta, hamsandwich (standard în AMX Mod X).
  */
@@ -45,7 +49,7 @@
 #include <hamsandwich>
 
 #define PLUGIN  "IP-NET Skins"
-#define VERSION "1.6"
+#define VERSION "1.7"
 #define AUTHOR  "IP-NET"
 
 #define MAX_PRECACHE 120
@@ -136,8 +140,7 @@ new const BOT_POOL[][] = {
 	"models/csgoclassyv21/v_m4a1_hyper.mdl", "models/csgoclassyv21/v_m4a1_golden.mdl",
 	"models/csgoclassyv21/v_awp_asiimov.mdl", "models/csgoclassyv21/v_awp_dragonlore.mdl",
 	"models/csgoclassyv21/v_deagle_0.mdl", "models/csgoclassyv21/v_usp_0.mdl", "models/csgoclassyv21/v_glock_0.mdl",
-	"models/csgoclassyv21/v_flip_fade.mdl", "models/csgoclassyv21/v_gut_lore.mdl",
-	"models/csgoclassyv21/v_galil_0.mdl", "models/csgoclassyv21/v_famas_0.mdl", "models/csgoclassyv21/v_sg552_cyrex.mdl"
+	"models/csgoclassyv21/v_flip_fade.mdl", "models/csgoclassyv21/v_gut_lore.mdl"
 };
 
 add_bot_model(const val[])
@@ -170,6 +173,7 @@ p_from_v(const v[], out[], len)
 // p_ cu același nume ca v_, ca să se vadă skinul și pe HLTV
 precache_hltv_p(const v[])
 {
+	if (!hltv_enabled()) return;
 	new p[160], std[64], wname[32], rest[64], pos = p_from_v(v, p, charsmax(p));
 	if (!pos || TrieKeyExists(g_ok, p)) return;
 	if (g_lastIndex > MAX_MODEL_INDEX) { log_amx("[skins] prea multe modele (%d), fara p_ pentru %s", g_lastIndex, v); return; }
@@ -185,6 +189,20 @@ precache_hltv_p(const v[])
 	g_lastIndex = precache_model(p);
 	TrieSetCell(g_ok, p, 1);
 	g_pCount++;
+}
+
+bool:hltv_enabled()
+{
+	static checked, bool:on;
+	if (!checked)
+	{
+		new path[160];
+		get_configsdir(path, charsmax(path));
+		add(path, charsmax(path), "/ipnet_skins_hltv.ini");
+		on = bool:file_exists(path);
+		checked = 1;
+	}
+	return on;
 }
 
 bool:copy_file(const from[], const to[])
@@ -677,7 +695,7 @@ public cmd_status()
 		new bool:hv = bool:TrieKeyExists(g_ok, v), bool:hp = bool:TrieKeyExists(g_ok, p);
 		if (hv) sv++;
 		if (hp) sp++;
-		if (!hv || !hp) server_print("[skins] fara skin: %s %s", v, p);
+		if (!hv) server_print("[skins] fara skin: %s %s", v, p);
 	}
 	server_print("[skins] boti vii %d, cu skin %d, vizibil pe HLTV %d; skinuri boti %d, p_ %d, modele %d/512", bots, sv, sp, g_bsCount, g_pCount, g_maxIndex);
 	return PLUGIN_HANDLED;
