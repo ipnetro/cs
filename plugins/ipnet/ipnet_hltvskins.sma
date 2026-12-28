@@ -1,5 +1,5 @@
 /*
- * IP-NET HLTV Skins 3.0: skinurile csgoclassy se văd și pe HLTV (AMX Mod X 1.10)
+ * IP-NET HLTV Skins 3.1: skinurile csgoclassy se văd și pe HLTV (AMX Mod X 1.10)
  *
  * Clientul conectat la HLTV nu primește v_model de la server. Îl calculează din p_model:
  *   ".../p_x.mdl" -> ".../v_x.mdl", iar ambele trebuie să fie precache.
@@ -7,11 +7,12 @@
  * și îl pune jucătorului când ține skinul în mână. În joc arma arată la fel ca înainte.
  *
  * Motorul acceptă maxim 512 modele pe hartă. Versiunile 1.0 și 2.2 au depășit limita și au oprit serverul.
- * Măsurat pe css_dust2: cam 417 modele fără noi. De la o hartă la alta diferă numărul de modele din hartă,
+ * Măsurat pe css_dust2 (lista de resurse din demo-ul HLTV): 417 locuri ocupate fără noi. De la o hartă la alta diferă numărul de modele din hartă,
  * pe care îl citim din .bsp. Adăugăm cel mult MAX_P fișiere p_, cele mai folosite, și lăsăm RESERVE locuri libere.
  * Pluginul nu cere niciun model în afară de aceste p_. Dacă încărcarea hărții cade, harta rămâne fără p_.
  *
- * Skinurile care stau mai multe într-un fișier (bodypart 0, 1, 2...) sunt sărite: HLTV ar arăta mereu prima variantă.
+ * Skinurile care stau mai multe într-un fișier (bodypart 0, 1, 2...) nu se pot arăta exact, HLTV ar arăta mereu
+ * prima variantă. Pentru ele se arată arma [DEFAULT] din csgoclassy.
  *
  * Fișiere: data/ipnet_hltvskins/<harta>.txt, use.txt
  * Cvar: ipnet_hltvskins 1    Comandă server: ipnet_hltvskins_status
@@ -21,7 +22,7 @@
 #include <fakemeta>
 
 #define PLUGIN  "IP-NET HLTV Skins"
-#define VERSION "3.0"
+#define VERSION "3.1"
 #define AUTHOR  "IP-NET"
 
 #define MODEL_LIMIT 512
@@ -34,6 +35,7 @@
 enum _:Skin { S_USE, S_WEAPON, S_V[96] };
 
 new Array:g_skins, Trie:g_p, Trie:g_use;
+new Trie:g_src;             // v_ din mână -> v_ arătat pe HLTV
 new g_dir[128], g_map[64], g_mapFile[192];
 new g_count, g_skipped, g_budget, g_total, g_pOn, bool:g_blocked;
 new g_lastV[33], g_lastW[33];
@@ -42,6 +44,7 @@ public plugin_precache()
 {
 	g_p = TrieCreate();
 	g_use = TrieCreate();
+	g_src = TrieCreate();
 	g_skins = ArrayCreate(Skin);
 
 	get_datadir(g_dir, charsmax(g_dir));
@@ -113,9 +116,10 @@ load_use()
 
 load_skins()
 {
-	new path[160], line[256], a[8], b[128], c[128], junk[8], body[8];
+	new path[160], line[256], a[8], b[128], c[128], def[31][96], model[96], n;
+	new Trie:lines = TrieCreate(), Array:models = ArrayCreate(96), Array:weapons = ArrayCreate(1);
 	get_configsdir(path, charsmax(path));
-	add(path, charsmax(path), "/csgoclassy.ini");
+	add(path, charsmax(path), "/csgoclassy/csgoclassy.ini");
 	new f = fopen(path, "rt");
 	if (!f) { log_amx("[hltvskins] lipseste %s", path); return; }
 	while (!feof(f))
@@ -123,21 +127,41 @@ load_skins()
 		fgets(f, line, charsmax(line));
 		trim(line);
 		if (line[0] != '"' || contain(line, ".mdl") == -1) continue;
-		body[0] = 0;
-		parse(line, a, charsmax(a), b, charsmax(b), c, charsmax(c), junk, charsmax(junk), junk, charsmax(junk), junk, charsmax(junk), body, charsmax(body));
-		if (equal(b, "models/", 7)) list_skin(str_to_num(a), b);                     // [DEFAULT]
-		else if (equal(c, "models/", 7) && equal(body, "-1")) list_skin(str_to_num(a), c);
+		parse(line, a, charsmax(a), b, charsmax(b), c, charsmax(c));
+		new w = str_to_num(a);
+		if (w < 1 || w > 30) continue;
+		if (equal(b, "models/", 7))                 // [DEFAULT]
+		{
+			if (!def[w][0]) copy(def[w], charsmax(def[]), b);
+			list_skin(w, b);
+		}
+		else if (equal(c, "models/", 7))            // [SKINS]
+		{
+			if (!TrieGetCell(lines, c, n)) { n = 0; ArrayPushString(models, c); ArrayPushCell(weapons, w); }
+			TrieSetCell(lines, c, n + 1);
+		}
 	}
 	fclose(f);
+
+	for (new i = 0; i < ArraySize(models); i++)
+	{
+		ArrayGetString(models, i, model, charsmax(model));
+		new w = ArrayGetCell(weapons, i);
+		if (TrieGetCell(lines, model, n) && n == 1) list_skin(w, model);
+		else if (def[w][0] && !TrieKeyExists(g_src, model)) TrieSetString(g_src, model, def[w]);
+	}
+	TrieDestroy(lines);
+	ArrayDestroy(models);
+	ArrayDestroy(weapons);
 	ArraySortEx(g_skins, "sort_use");
 }
 
 list_skin(weapon, const v[])
 {
 	new s[Skin], p[128];
-	if (weapon < 1 || weapon > 30 || contain(v, "..") != -1 || strlen(v) > charsmax(s[S_V]) || ArraySize(g_skins) >= MAX_SKINS) return;
-	if (TrieKeyExists(g_p, v) || !p_name(v, p, charsmax(p)) || !file_exists(v)) return;
-	TrieSetString(g_p, v, "");     // cunoscut, dar încă fără p_
+	if (contain(v, "..") != -1 || strlen(v) > charsmax(s[S_V]) || ArraySize(g_skins) >= MAX_SKINS) return;
+	if (TrieKeyExists(g_src, v) || !p_name(v, p, charsmax(p)) || !file_exists(v)) return;
+	TrieSetString(g_src, v, v);
 	copy(s[S_V], charsmax(s[S_V]), v);
 	s[S_WEAPON] = weapon;
 	if (!TrieGetCell(g_use, v, s[S_USE])) s[S_USE] = 0;
@@ -247,15 +271,15 @@ public fw_postthink(id)
 	g_lastW[id] = w;
 	if (!is_user_alive(id)) return FMRES_IGNORED;
 
-	static vm[128], wm[128], p[128], n;
+	static vm[128], src[96], wm[128], p[128], n;
 	pev(id, pev_viewmodel2, vm, charsmax(vm));
-	if (!vm[0] || !TrieGetString(g_p, vm, p, charsmax(p))) return FMRES_IGNORED;
+	if (!vm[0] || !TrieGetString(g_src, vm, src, charsmax(src))) return FMRES_IGNORED;
 	if (changed)
 	{
-		if (!TrieGetCell(g_use, vm, n)) n = 0;
-		TrieSetCell(g_use, vm, n + 1);
+		if (!TrieGetCell(g_use, src, n)) n = 0;
+		TrieSetCell(g_use, src, n + 1);
 	}
-	if (!p[0] || !get_pcvar_num(g_pOn)) return FMRES_IGNORED;
+	if (!get_pcvar_num(g_pOn) || !TrieGetString(g_p, src, p, charsmax(p))) return FMRES_IGNORED;
 	pev(id, pev_weaponmodel2, wm, charsmax(wm));
 	if (!wm[0] || contain(wm, "shield") != -1 || equal(wm, p)) return FMRES_IGNORED;
 	set_pev(id, pev_weaponmodel2, p);
@@ -265,13 +289,13 @@ public fw_postthink(id)
 
 public cmd_status()
 {
-	new players[32], num, vm[128], wm[128], p[128], ok = 0;
+	new players[32], num, vm[128], src[96], wm[128], p[128], ok = 0;
 	get_players(players, num, "ah");
 	for (new i = 0; i < num; i++)
 	{
 		pev(players[i], pev_viewmodel2, vm, charsmax(vm));
 		pev(players[i], pev_weaponmodel2, wm, charsmax(wm));
-		if (TrieGetString(g_p, vm, p, charsmax(p)) && p[0] && equal(p, wm)) ok++;
+		if (TrieGetString(g_src, vm, src, charsmax(src)) && TrieGetString(g_p, src, p, charsmax(p)) && equal(p, wm)) ok++;
 		else server_print("[hltvskins] standard: %s %s", vm, wm);
 	}
 	server_print("[hltvskins] %s %s: vii %d, vizibili pe HLTV %d; p_ %d, sarite %d, modele %d+%d/512%s",
