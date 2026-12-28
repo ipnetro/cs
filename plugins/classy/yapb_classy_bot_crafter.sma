@@ -1,7 +1,7 @@
 #include <amxmodx>
 #include <amxmisc>
 #define PLUGIN  "YaPB Classy Player"
-#define VERSION "2.3"
+#define VERSION "2.4"
 #define AUTHOR  "Codex"
 #define MAX_SKINS 450
 #define TRADE_OFFER_COOLDOWN 600
@@ -97,6 +97,9 @@ new g_PendingSkin[33];
 new g_EquipTries[33];
 new g_LastAction[33];
 new g_LastGlobalAction;
+new g_BotGap[33];          // IP-NET 2.4: pauza proprie a fiecarui bot, ca sa nu mearga toti in acelasi ritm
+new g_NextGlobalAction;    // cand are voie urmatorul bot, cu pauza variabila
+new g_LastActionKind = -1; // ce a facut botul de dinainte, ca urmatorul sa faca altceva
 new g_CvarMinGap;
 new g_CvarGlobalGap;
 
@@ -236,7 +239,9 @@ public client_putinserver(id)
 
         g_EquipTries[id] = 0;
         g_InitTries[id] = 0;
-        g_LastAction[id] = 0;
+        // IP-NET 2.4: fiecare bot porneste din alt punct al pauzei lui, nu toti odata dupa schimbarea hartii.
+        g_BotGap[id] = PickBotGap();
+        g_LastAction[id] = get_systime() - random_num(0, g_BotGap[id]);
         set_task(0.1, "InitBot", TASK_BOT_INIT + id);
         set_task(3.0, "InitBot", TASK_BOT_INIT + id);
     }
@@ -389,25 +394,33 @@ public CraftForBot(taskid)
         return;
     }
     new now = get_systime();
-    new minGap = get_pcvar_num(g_CvarMinGap);
-    if (g_LastAction[id] && now - g_LastAction[id] < minGap)
+    if (now - g_LastAction[id] < g_BotGap[id])
     {
-        set_task(float(minGap - (now - g_LastAction[id])) + random_float(1.0, 10.0), "CraftForBot", taskid);
+        set_task(float(g_BotGap[id] - (now - g_LastAction[id])) + random_float(1.0, 25.0), "CraftForBot", taskid);
         return;
     }
-    if (now - g_LastGlobalAction < get_pcvar_num(g_CvarGlobalGap))
+    if (now < g_NextGlobalAction || now - g_LastGlobalAction < get_pcvar_num(g_CvarGlobalGap))
     {
-        set_task(random_float(4.0, 12.0), "CraftForBot", taskid);
+        set_task(random_float(4.0, 20.0), "CraftForBot", taskid);
         return;
     }
     g_LastAction[id] = now;
     g_LastGlobalAction = now;
+    new globalGap = max(get_pcvar_num(g_CvarGlobalGap), 1);
+    g_NextGlobalAction = now + random_num(globalGap, globalGap * 2);
+    g_BotGap[id] = PickBotGap();
 
     ScheduleBotActivity(id);
 
     // Actiuni Classy cu risc redus: giveaway, recompensa zilnica si tombola.
     // Tombola este aleasa numai cand botul pastreaza de trei ori costul ca rezerva.
+    // IP-NET 2.4: nu repeta actiunea botului de dinainte (doi boti la rand fac lucruri diferite).
     new choice = random_num(0, 99);
+    for (new i = 0; i < 6 && ActionKind(choice) == g_LastActionKind; i++)
+    {
+        choice = random_num(0, 99);
+    }
+    g_LastActionKind = ActionKind(choice);
     if (get_pcvar_num(g_CvarDebug))
     {
         log_amx("[bot] %d actiune %d (bani %d, scraps %d, cutii %d, chei %d)", id, choice, get_user_money(id), get_user_scraps(id), get_user_cases(id), get_user_keys(id));
@@ -1377,6 +1390,27 @@ CallTextMenuHandler(handler, id, menu, item)
     {
         menu_destroy(menu);
     }
+}
+
+// Pauza unui bot intre doua actiuni: de la valoarea din cvar pana la dublul ei, alta de fiecare data.
+PickBotGap()
+{
+    new gap = max(get_pcvar_num(g_CvarMinGap), 1);
+    return random_num(gap, gap * 2);
+}
+
+// Grupa actiunii alese in CraftForBot (aceleasi praguri).
+ActionKind(choice)
+{
+    static const limits[] = {12, 24, 34, 42, 52, 62, 68, 74, 82, 87, 93, 97};
+    for (new i = 0; i < sizeof(limits); i++)
+    {
+        if (choice < limits[i])
+        {
+            return i;
+        }
+    }
+    return sizeof(limits);
 }
 
 ScheduleBotActivity(id)
