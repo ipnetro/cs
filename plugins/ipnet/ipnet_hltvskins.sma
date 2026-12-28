@@ -1,15 +1,15 @@
 /*
- * IP-NET HLTV Skins 2.0: skinurile csgoclassy se văd și pe HLTV (AMX Mod X 1.10)
+ * IP-NET HLTV Skins 3.0: skinurile csgoclassy se văd și pe HLTV (AMX Mod X 1.10)
  *
  * Clientul conectat la HLTV nu primește v_model de la server. Îl calculează din p_model:
  *   ".../p_x.mdl" -> ".../v_x.mdl", iar ambele trebuie să fie precache.
  * Pluginul face pentru fiecare skin cu fișier propriu un p_ cu același nume (copie după p_ standard)
  * și îl pune jucătorului când ține skinul în mână. În joc arma arată la fel ca înainte.
  *
- * De ce 2.0: motorul acceptă maxim 512 modele pe hartă, iar 1.0 a depășit limita și a oprit serverul.
- * Acum, la prima încărcare a unei hărți, pluginul doar numără câte modele folosește harta (nu adaugă nimic).
- * La următoarele încărcări adaugă numai câte încap, cu rezervă, începând cu skinurile cele mai folosite.
- * Dacă serverul cade totuși în timpul încărcării, harta respectivă rămâne fără modele adăugate.
+ * Motorul acceptă maxim 512 modele pe hartă. Versiunile 1.0 și 2.2 au depășit limita și au oprit serverul.
+ * Măsurat pe css_dust2: cam 417 modele fără noi. De la o hartă la alta diferă numărul de modele din hartă,
+ * pe care îl citim din .bsp. Adăugăm cel mult MAX_P fișiere p_, cele mai folosite, și lăsăm RESERVE locuri libere.
+ * Pluginul nu cere niciun model în afară de aceste p_. Dacă încărcarea hărții cade, harta rămâne fără p_.
  *
  * Skinurile care stau mai multe într-un fișier (bodypart 0, 1, 2...) sunt sărite: HLTV ar arăta mereu prima variantă.
  *
@@ -21,18 +21,21 @@
 #include <fakemeta>
 
 #define PLUGIN  "IP-NET HLTV Skins"
-#define VERSION "2.2"
+#define VERSION "3.0"
 #define AUTHOR  "IP-NET"
 
 #define MODEL_LIMIT 512
-#define RESERVE     24     // locuri lăsate mereu libere
+#define RESERVE     50            // locuri lăsate mereu libere
+#define MAX_P       20            // cel mult atâtea p_ pe hartă
+#define REF_MAP     "css_dust2"   // harta pe care s-a măsurat
+#define REF_TOTAL   417
 #define MAX_SKINS   256
 
 enum _:Skin { S_USE, S_WEAPON, S_V[96] };
 
-new Array:g_skins, Array:g_all, Trie:g_p, Trie:g_use;
+new Array:g_skins, Trie:g_p, Trie:g_use;
 new g_dir[128], g_map[64], g_mapFile[192];
-new g_count, g_skipped, g_budget, g_maxIndex, g_total, g_pOn, bool:g_blocked;
+new g_count, g_skipped, g_budget, g_total, g_pOn, bool:g_blocked;
 new g_lastV[33], g_lastW[33];
 
 public plugin_precache()
@@ -40,8 +43,6 @@ public plugin_precache()
 	g_p = TrieCreate();
 	g_use = TrieCreate();
 	g_skins = ArrayCreate(Skin);
-	g_all = ArrayCreate(128);
-	register_forward(FM_PrecacheModel, "fw_precache_model", 1);
 
 	get_datadir(g_dir, charsmax(g_dir));
 	add(g_dir, charsmax(g_dir), "/ipnet_hltvskins");
@@ -52,26 +53,23 @@ public plugin_precache()
 	load_use();
 	load_skins();
 
-	// Linia din fișierul hărții: "<modele fără p_> <stare>"; starea "loading" rămasă înseamnă că încărcarea a căzut
-	new line[64], total[8], state_[16];
+	// "loading" rămas în fișierul hărții înseamnă că încărcarea trecută a căzut
+	new line[32];
 	new f = fopen(g_mapFile, "rt");
-	if (!f) return;
-	fgets(f, line, charsmax(line));
-	fclose(f);
-	trim(line);
-	parse(line, total, charsmax(total), state_, charsmax(state_));
-	g_total = str_to_num(total);
-
-	if (equal(state_, "ok")) return;      // numărat de 2.0, care nu vedea toate modelele
-	if (!equal(state_, "ok2"))
+	if (f) { fgets(f, line, charsmax(line)); fclose(f); trim(line); }
+	if (equal(line, "loading") || equal(line, "blocked"))
 	{
 		g_blocked = true;
 		save_map("blocked");
 		log_amx("[hltvskins] %s: incarcarea anterioara a cazut, nu mai adaug modele aici", g_map);
 		return;
 	}
-	g_budget = MODEL_LIMIT - RESERVE - g_total;
-	if (g_total < 1 || g_budget < 1) { g_budget = 0; return; }
+
+	new ref = bsp_models(REF_MAP), cur = bsp_models(g_map);
+	if (ref < 1 || cur < 1) { log_amx("[hltvskins] nu pot citi harta, nu adaug modele"); return; }
+	g_total = REF_TOTAL - ref + cur;
+	g_budget = min(MAX_P, MODEL_LIMIT - RESERVE - g_total);
+	if (g_budget < 1) { g_budget = 0; log_amx("[hltvskins] %s: cam %d modele, nu mai este loc", g_map, g_total); return; }
 
 	save_map("loading");
 	new s[Skin];
@@ -83,11 +81,19 @@ public plugin_precache()
 	}
 }
 
-public fw_precache_model(const model[])
+// Numărul de modele din .bsp: lump 14, câte 64 de octeți de model
+bsp_models(const map[])
 {
-	new idx = get_orig_retval();
-	if (idx > g_maxIndex) g_maxIndex = idx;
-	return FMRES_IGNORED;
+	new path[96], v[2];
+	formatex(path, charsmax(path), "maps/%s.bsp", map);
+	new f = fopen(path, "rb");
+	if (!f) return 0;
+	fread(f, v[0], BLOCK_INT);
+	if (v[0] != 30) { fclose(f); return 0; }
+	fseek(f, 4 + 14 * 8 + 4, SEEK_SET);
+	fread(f, v[1], BLOCK_INT);
+	fclose(f);
+	return v[1] / 64;
 }
 
 load_use()
@@ -119,8 +125,6 @@ load_skins()
 		if (line[0] != '"' || contain(line, ".mdl") == -1) continue;
 		body[0] = 0;
 		parse(line, a, charsmax(a), b, charsmax(b), c, charsmax(c), junk, charsmax(junk), junk, charsmax(junk), junk, charsmax(junk), body, charsmax(body));
-		if (equal(b, "models/", 7)) ArrayPushString(g_all, b);
-		else if (equal(c, "models/", 7)) ArrayPushString(g_all, c);
 		if (equal(b, "models/", 7)) list_skin(str_to_num(a), b);                     // [DEFAULT]
 		else if (equal(c, "models/", 7) && equal(body, "-1")) list_skin(str_to_num(a), c);
 	}
@@ -195,7 +199,7 @@ save_map(const state_[])
 {
 	new f = fopen(g_mapFile, "wt");
 	if (!f) return;
-	fprintf(f, "%d %s^n", g_total, state_);
+	fputs(f, state_);
 	fclose(f);
 }
 
@@ -209,27 +213,8 @@ public plugin_init()
 
 public plugin_cfg()
 {
-	// Harta e încărcată. Modelele din hartă ("*1", "*2"...) nu trec prin forward, așa că le luăm din entități.
-	new idx, max_ = global_get(glb_maxEntities);
-	for (new e = 1; e < max_; e++)
-	{
-		if (!pev_valid(e)) continue;
-		idx = pev(e, pev_modelindex);
-		if (idx > g_maxIndex && idx < MODEL_LIMIT) g_maxIndex = idx;
-	}
-	// Skinurile puse de csgoclassy nu trec nici ele prin forward. Le cerem indexul; sunt deja încărcate de csgoclassy.
-	new model[128];
-	for (new i = 0; i < ArraySize(g_all); i++)
-	{
-		ArrayGetString(g_all, i, model, charsmax(model));
-		if (!file_exists(model)) continue;
-		idx = engfunc(EngFunc_PrecacheModel, model);
-		if (idx > g_maxIndex) g_maxIndex = idx;
-	}
-	// Se păstrează cel mai mare număr văzut pe harta asta
-	g_total = max(g_total, g_maxIndex + 1 - g_count);
-	save_map(g_blocked ? "blocked" : "ok2");
-	log_amx("[hltvskins] %s: %d modele fara p_, %d p_ adaugate, %d sarite", g_map, g_total, g_count, g_skipped);
+	if (!g_blocked) save_map("ok");
+	log_amx("[hltvskins] %s: cam %d modele, %d p_ adaugate, %d sarite", g_map, g_total, g_count, g_skipped);
 }
 
 public plugin_end()
