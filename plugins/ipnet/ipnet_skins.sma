@@ -31,6 +31,9 @@
  *      (data/webpanel/botskins.tsv).
  *      Cvar nou: ipnet_skins_bots_announce_gap 90. Comandă server: ipnet_skins_status
  *
+ * 1.6: alte pluginuri (ex. gm_weapon_models pe classic) puneau modelele lor peste skin imediat după ce arma
+ *      era scoasă. Acum skinul e pus la loc de fiecare dată când se schimbă modelul (CurWeapon + PostThink).
+ *
  * Modelele noi se încarcă doar la schimbarea hărții (limitare CS 1.6: precache).
  * Module: cstrike, fakemeta, hamsandwich (standard în AMX Mod X).
  */
@@ -42,7 +45,7 @@
 #include <hamsandwich>
 
 #define PLUGIN  "IP-NET Skins"
-#define VERSION "1.5"
+#define VERSION "1.6"
 #define AUTHOR  "IP-NET"
 
 #define MAX_PRECACHE 120
@@ -73,6 +76,7 @@ new Trie:g_bp;      // "nume_bot|id_arma" -> p_model
 new g_botLast[33], g_botLastGlobal, g_botLastSay;
 new g_pBotSayGap;
 new g_lastIndex, g_maxIndex, g_pCount;
+new g_seenV[33], g_seenW[33];
 new g_botUsed[33];   // bitmask CSW_* tinute in mana in viata curenta
 
 new g_pBots, g_pBotChance, g_pBotGap, g_pBotGlobal, g_pBotAnnounce;
@@ -243,6 +247,8 @@ public plugin_init()
 
 	for (new i = 0; i < sizeof WEAPONS; i++) RegisterHam(Ham_Item_Deploy, WEAPONS[i], "fw_deploy", 1);
 	RegisterHam(Ham_Spawn, "player", "fw_spawn", 1);
+	register_event("CurWeapon", "ev_curweapon", "be", "1=1");
+	register_forward(FM_PlayerPostThink, "fw_postthink", 1);
 
 	register_srvcmd("wp_skins_reload", "cmd_reload");
 	register_clcmd("say /cont", "cmd_code");
@@ -364,6 +370,36 @@ public fw_deploy(ent)
 	return HAM_IGNORED;
 }
 
+public ev_curweapon(id)
+{
+	if (is_user_alive(id)) enforce_skin(id);
+}
+
+public fw_postthink(id)
+{
+	if (id < 1 || id > 32 || !is_user_alive(id)) return FMRES_IGNORED;
+	if (pev(id, pev_viewmodel) == g_seenV[id] && pev(id, pev_weaponmodel) == g_seenW[id]) return FMRES_IGNORED;
+	enforce_skin(id);
+	return FMRES_IGNORED;
+}
+
+enforce_skin(id)
+{
+	new model[4], ent = get_pdata_cbase(id, OFF_ACTIVE, 5);
+	pev(id, pev_viewmodel2, model, charsmax(model));
+	if (ent > 0 && pev_valid(ent) && model[0]) apply_weapon(id, ent);
+	g_seenV[id] = pev(id, pev_viewmodel);
+	g_seenW[id] = pev(id, pev_weaponmodel);
+}
+
+// nu scriem modelul daca e deja pus
+set_model(id, field, const model[])
+{
+	new cur[160];
+	pev(id, field, cur, charsmax(cur));
+	if (!equal(cur, model)) set_pev(id, field, model);
+}
+
 apply_weapon(id, ent)
 {
 	if (!g_auth[id][0]) return;
@@ -378,18 +414,18 @@ apply_weapon(id, ent)
 		get_user_name(id, name, charsmax(name));
 		g_botUsed[id] |= (1 << cs_get_weapon_id(ent));
 		formatex(key, charsmax(key), "%s|%d", name, cs_get_weapon_id(ent));
-		if (TrieGetString(g_bv, key, model, charsmax(model))) set_pev(id, pev_viewmodel2, model);
-		if (TrieGetString(g_bp, key, model, charsmax(model))) set_pev(id, pev_weaponmodel2, model);
+		if (TrieGetString(g_bv, key, model, charsmax(model))) set_model(id, pev_viewmodel2, model);
+		if (TrieGetString(g_bp, key, model, charsmax(model))) set_model(id, pev_weaponmodel2, model);
 		return;
 	}
 	formatex(key, charsmax(key), "%s|%d|%s", g_auth[id], cs_get_weapon_id(ent), team == CS_TEAM_T ? "T" : "CT");
 	if (TrieGetString(g_v, key, model, charsmax(model)))
 	{
-		set_pev(id, pev_viewmodel2, model);
+		set_model(id, pev_viewmodel2, model);
 		new p[160];
-		if (p_from_v(model, p, charsmax(p)) && TrieKeyExists(g_ok, p)) set_pev(id, pev_weaponmodel2, p);
+		if (p_from_v(model, p, charsmax(p)) && TrieKeyExists(g_ok, p)) set_model(id, pev_weaponmodel2, p);
 	}
-	if (TrieGetString(g_p, key, model, charsmax(model))) set_pev(id, pev_weaponmodel2, model);
+	if (TrieGetString(g_p, key, model, charsmax(model))) set_model(id, pev_weaponmodel2, model);
 }
 
 public fw_spawn(id)
