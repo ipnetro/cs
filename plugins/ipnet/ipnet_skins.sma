@@ -24,6 +24,13 @@
  *      (câte un model pe rând; dacă fișierul lipsește se folosește lista din cod). Nume arme csgo
  *      (glock, mac, xm, p250, nova, cuțite karambit/flip/gut/...) sunt mapate pe armele CS 1.6.
  *
+ * 1.5: skinurile se văd și pe HLTV. Clientul conectat la HLTV nu primește v_model de la server, ci îl
+ *      calculează din p_model (".../p_x.mdl" -> ".../v_x.mdl"). De aceea fiecare skin are acum și un p_ cu
+ *      același nume (copie după p_ standard, făcută automat de plugin dacă lipsește).
+ *      Boții primesc skin la toate armele folosite, la prima moarte, și îl păstrează și pe harta următoare
+ *      (data/webpanel/botskins.tsv). Chance/gap se aplică doar când schimbă un skin pe care îl au deja.
+ *      Cvar nou: ipnet_skins_bots_announce_gap 90. Comandă server: ipnet_skins_status
+ *
  * Modelele noi se încarcă doar la schimbarea hărții (limitare CS 1.6: precache).
  * Module: cstrike, fakemeta, hamsandwich (standard în AMX Mod X).
  */
@@ -35,10 +42,11 @@
 #include <hamsandwich>
 
 #define PLUGIN  "IP-NET Skins"
-#define VERSION "1.4"
+#define VERSION "1.5"
 #define AUTHOR  "IP-NET"
 
 #define MAX_PRECACHE 120
+#define MAX_MODEL_INDEX 350   // peste atât nu mai încărcăm p_ (motorul are maxim 512 modele)
 #define OFF_PLAYER 41      // m_pPlayer (armă)
 #define OFF_ACTIVE 373     // m_pActiveItem (jucător)
 
@@ -60,9 +68,11 @@ new g_bsP[MAX_BOTSKINS][96];
 new g_bsWeapon[MAX_BOTSKINS];
 new g_bsName[MAX_BOTSKINS][48];
 new g_bsCount;
-new Trie:g_bv;      // "BOTn|id_arma" -> v_model
-new Trie:g_bp;      // "BOTn|id_arma" -> p_model
-new g_botLast[33], g_botLastGlobal;
+new Trie:g_bv;      // "nume_bot|id_arma" -> v_model
+new Trie:g_bp;      // "nume_bot|id_arma" -> p_model
+new g_botLast[33], g_botLastGlobal, g_botLastSay;
+new g_pBotSayGap;
+new g_lastIndex, g_maxIndex, g_pCount;
 new g_botUsed[33];   // bitmask CSW_* tinute in mana in viata curenta
 
 new g_pBots, g_pBotChance, g_pBotGap, g_pBotGlobal, g_pBotAnnounce;
@@ -81,11 +91,12 @@ public plugin_precache()
 	add(g_dir, charsmax(g_dir), "/webpanel");
 	if (!dir_exists(g_dir)) mkdir(g_dir);
 
+	register_forward(FM_PrecacheModel, "fw_precache_model", 1);
 	g_ok = TrieCreate();
 	new path[160], line[200], kind[4], val[160], full[200], n = 0;
 	formatex(path, charsmax(path), "%s/precache.txt", g_dir);
 	new f = fopen(path, "rt");
-	if (!f) return;
+	if (!f) { precache_bot_pool(); return; }
 	while (!feof(f) && n < MAX_PRECACHE)
 	{
 		fgets(f, line, charsmax(line));
@@ -104,8 +115,9 @@ public plugin_precache()
 		else
 		{
 			if (!file_exists(val)) { log_amx("[skins] lipsește %s", val); continue; }
-			precache_model(val);
+			g_lastIndex = precache_model(val);
 			TrieSetCell(g_ok, val, 1);
+			if (kind[0] == 'v') precache_hltv_p(val);
 			if (kind[0] == 'v' && g_bsCount < MAX_BOTSKINS && strlen(val) < 95)
 				copy(g_bsV[g_bsCount++], 95, val);
 		}
@@ -120,7 +132,8 @@ new const BOT_POOL[][] = {
 	"models/csgoclassyv21/v_m4a1_hyper.mdl", "models/csgoclassyv21/v_m4a1_golden.mdl",
 	"models/csgoclassyv21/v_awp_asiimov.mdl", "models/csgoclassyv21/v_awp_dragonlore.mdl",
 	"models/csgoclassyv21/v_deagle_0.mdl", "models/csgoclassyv21/v_usp_0.mdl", "models/csgoclassyv21/v_glock_0.mdl",
-	"models/csgoclassyv21/v_flip_fade.mdl", "models/csgoclassyv21/v_gut_lore.mdl"
+	"models/csgoclassyv21/v_flip_fade.mdl", "models/csgoclassyv21/v_gut_lore.mdl",
+	"models/csgoclassyv21/v_galil_0.mdl", "models/csgoclassyv21/v_famas_0.mdl", "models/csgoclassyv21/v_sg552_cyrex.mdl"
 };
 
 add_bot_model(const val[])
@@ -128,8 +141,67 @@ add_bot_model(const val[])
 	if (!val[0] || contain(val, "..") != -1 || g_bsCount >= MAX_BOTSKINS || strlen(val) >= 95) return;
 	for (new i = 0; i < g_bsCount; i++) if (equal(g_bsV[i], val)) return;
 	if (!file_exists(val)) { log_amx("[skins] boti: lipseste %s", val); return; }
-	if (!TrieKeyExists(g_ok, val)) { precache_model(val); TrieSetCell(g_ok, val, 1); }
+	if (!TrieKeyExists(g_ok, val)) { g_lastIndex = precache_model(val); TrieSetCell(g_ok, val, 1); precache_hltv_p(val); }
 	copy(g_bsV[g_bsCount++], 95, val);
+}
+
+public fw_precache_model(const model[])
+{
+	new idx = get_orig_retval();
+	if (idx > g_maxIndex) g_maxIndex = idx;
+	return FMRES_IGNORED;
+}
+
+// "models/x/v_ak47_y.mdl" -> "models/x/p_ak47_y.mdl"
+p_from_v(const v[], out[], len)
+{
+	copy(out, len, v);
+	new slash = -1;
+	for (new c = 0; out[c]; c++) if (out[c] == '/') slash = c;
+	if (out[slash + 1] != 'v' || out[slash + 2] != '_') { out[0] = 0; return 0; }
+	out[slash + 1] = 'p';
+	return slash + 1;
+}
+
+// p_ cu același nume ca v_, ca să se vadă skinul și pe HLTV
+precache_hltv_p(const v[])
+{
+	new p[160], std[64], wname[32], rest[64], pos = p_from_v(v, p, charsmax(p));
+	if (!pos || TrieKeyExists(g_ok, p)) return;
+	if (g_lastIndex > MAX_MODEL_INDEX) { log_amx("[skins] prea multe modele (%d), fara p_ pentru %s", g_lastIndex, v); return; }
+	if (!file_exists(p))
+	{
+		strtok(p[pos + 2], wname, charsmax(wname), rest, charsmax(rest), '_');
+		replace(wname, charsmax(wname), ".mdl", "");
+		map_weapon(wname, charsmax(wname));
+		if (equal(wname, "mp5navy")) copy(wname, charsmax(wname), "mp5");
+		formatex(std, charsmax(std), "models/p_%s.mdl", wname);
+		if (!file_exists(std) || !copy_file(std, p)) { log_amx("[skins] nu pot face %s din %s", p, std); return; }
+	}
+	g_lastIndex = precache_model(p);
+	TrieSetCell(g_ok, p, 1);
+	g_pCount++;
+}
+
+bool:copy_file(const from[], const to[])
+{
+	new size = file_size(from), done = 0, n, buf[1024];
+	new a = fopen(from, "rb");
+	if (!a) return false;
+	new b = fopen(to, "wb");
+	if (!b) { fclose(a); return false; }
+	while (done < size)
+	{
+		n = fread_blocks(a, buf, min(sizeof buf, size - done), BLOCK_BYTE);
+		if (n <= 0) break;
+		fwrite_blocks(b, buf, n, BLOCK_BYTE);
+		done += n;
+	}
+	fclose(a);
+	fclose(b);
+	if (done == size && file_size(to) == size) return true;
+	delete_file(to);
+	return false;
 }
 
 precache_bot_pool()
@@ -163,8 +235,11 @@ public plugin_init()
 	g_pBotGap = register_cvar("ipnet_skins_bots_gap", "240");
 	g_pBotGlobal = register_cvar("ipnet_skins_bots_global_gap", "8");
 	g_pBotAnnounce = register_cvar("ipnet_skins_bots_announce", "1");
+	g_pBotSayGap = register_cvar("ipnet_skins_bots_announce_gap", "90");
+	register_srvcmd("ipnet_skins_status", "cmd_status");
 	RegisterHam(Ham_Killed, "player", "fw_killed", 1);
 	prepare_bot_skins();
+	load_bot_skins();
 
 	for (new i = 0; i < sizeof WEAPONS; i++) RegisterHam(Ham_Item_Deploy, WEAPONS[i], "fw_deploy", 1);
 	RegisterHam(Ham_Spawn, "player", "fw_spawn", 1);
@@ -201,7 +276,6 @@ public client_putinserver(id)
 	if (is_user_bot(id))
 	{
 		formatex(g_auth[id], charsmax(g_auth[]), "BOT%d", id);
-		clear_bot_skins(id);
 		g_botLast[id] = 0;
 	}
 	else get_user_authid(id, g_auth[id], charsmax(g_auth[]));
@@ -296,16 +370,25 @@ apply_weapon(id, ent)
 	new key[48], model[160];
 	new CsTeams:team = cs_get_user_team(id);
 	if (team != CS_TEAM_T && team != CS_TEAM_CT) return;
+	pev(id, pev_weaponmodel2, model, charsmax(model));
+	if (contain(model, "shield") != -1) return;   // cu scut raman modelele de scut
 	if (is_user_bot(id))
 	{
+		new name[32];
+		get_user_name(id, name, charsmax(name));
 		g_botUsed[id] |= (1 << cs_get_weapon_id(ent));
-		formatex(key, charsmax(key), "BOT%d|%d", id, cs_get_weapon_id(ent));
+		formatex(key, charsmax(key), "%s|%d", name, cs_get_weapon_id(ent));
 		if (TrieGetString(g_bv, key, model, charsmax(model))) set_pev(id, pev_viewmodel2, model);
 		if (TrieGetString(g_bp, key, model, charsmax(model))) set_pev(id, pev_weaponmodel2, model);
 		return;
 	}
 	formatex(key, charsmax(key), "%s|%d|%s", g_auth[id], cs_get_weapon_id(ent), team == CS_TEAM_T ? "T" : "CT");
-	if (TrieGetString(g_v, key, model, charsmax(model))) set_pev(id, pev_viewmodel2, model);
+	if (TrieGetString(g_v, key, model, charsmax(model)))
+	{
+		set_pev(id, pev_viewmodel2, model);
+		new p[160];
+		if (p_from_v(model, p, charsmax(p)) && TrieKeyExists(g_ok, p)) set_pev(id, pev_weaponmodel2, p);
+	}
 	if (TrieGetString(g_p, key, model, charsmax(model))) set_pev(id, pev_weaponmodel2, model);
 }
 
@@ -406,12 +489,11 @@ prepare_bot_skins()
 		new wid = get_weaponid(wfull);
 		if (wid <= 0) wid = map_weapon_id(wfull);
 		if (wid <= 0) continue;
-		copy(p, charsmax(p), g_bsV[i]);
-		replace(p, charsmax(p), "/v_", "/p_");
+		p_from_v(g_bsV[i], p, charsmax(p));
 		if (keep != i) copy(g_bsV[keep], 95, g_bsV[i]);
 		g_bsWeapon[keep] = wid;
 		g_bsP[keep][0] = 0;
-		if (TrieKeyExists(g_ok, p)) copy(g_bsP[keep], 95, p);
+		if (p[0] && TrieKeyExists(g_ok, p)) copy(g_bsP[keep], 95, p);
 		strtoupper(wname);
 		for (new c = 0; rest[c]; c++) if (rest[c] == '_') rest[c] = ' ';
 		if (equal(rest, "0")) formatex(g_bsName[keep], 47, "%s | CS:GO", wname);
@@ -424,8 +506,8 @@ prepare_bot_skins()
 
 map_weapon(wname[], len)
 {
-	static const from[][] = { "mp5", "glock", "mac", "xm", "p250", "nova" };
-	static const to[][] = { "mp5navy", "glock18", "mac10", "xm1014", "p228", "m3" };
+	static const from[][] = { "mp5", "glock", "mac", "xm", "p250", "nova", "m4a4", "mp7", "mp9" };
+	static const to[][] = { "mp5navy", "glock18", "mac10", "xm1014", "p228", "m3", "m4a1", "mp5navy", "tmp" };
 	for (new i = 0; i < sizeof from; i++) if (equal(wname, from[i])) { copy(wname, len, to[i]); return; }
 	static const knives[][] = { "bayonet", "bowie", "butterfly", "classic", "flip", "gut", "huntsman", "karambit",
 		"m9", "navaja", "nomad", "paracord", "skeleton", "stiletto", "talon", "ursus" };
@@ -439,20 +521,50 @@ map_weapon_id(const wfull[])
 	return 0;
 }
 
-clear_bot_skins(id)
+// ce skinuri au ales botii pe hartile trecute: "nume <tab> id_arma <tab> v_model"
+load_bot_skins()
 {
-	new key[32];
-	for (new w = 1; w <= 30; w++)
+	new path[160], line[200], name[32], w[8], v[96], key[48], p[96], rest[160];
+	formatex(path, charsmax(path), "%s/botskins.tsv", g_dir);
+	if (file_exists(path) && file_size(path) > 131072) { delete_file(path); return; }
+	new f = fopen(path, "rt");
+	if (!f) return;
+	while (!feof(f))
 	{
-		formatex(key, charsmax(key), "BOT%d|%d", id, w);
-		TrieDeleteKey(g_bv, key);
-		TrieDeleteKey(g_bp, key);
+		fgets(f, line, charsmax(line));
+		trim(line);
+		if (!line[0]) continue;
+		strtok(line, name, charsmax(name), rest, charsmax(rest), '^t');
+		strtok(rest, w, charsmax(w), v, charsmax(v), '^t');
+		if (!TrieKeyExists(g_ok, v)) continue;
+		formatex(key, charsmax(key), "%s|%s", name, w);
+		TrieSetString(g_bv, key, v);
+		if (p_from_v(v, p, charsmax(p)) && TrieKeyExists(g_ok, p)) TrieSetString(g_bp, key, p);
+		else TrieDeleteKey(g_bp, key);
 	}
+	fclose(f);
 }
 
-is_pistol(w)
+set_bot_skin(const name[], i)
 {
-	return w == CSW_GLOCK18 || w == CSW_USP || w == CSW_DEAGLE || w == CSW_P228 || w == CSW_ELITE || w == CSW_FIVESEVEN;
+	new key[48], path[160];
+	formatex(key, charsmax(key), "%s|%d", name, g_bsWeapon[i]);
+	TrieSetString(g_bv, key, g_bsV[i]);
+	if (g_bsP[i][0]) TrieSetString(g_bp, key, g_bsP[i]);
+	else TrieDeleteKey(g_bp, key);
+	if (contain(name, "^t") != -1) return;
+	formatex(path, charsmax(path), "%s/botskins.tsv", g_dir);
+	new f = fopen(path, "at");
+	if (!f) return;
+	fprintf(f, "%s^t%d^t%s^n", name, g_bsWeapon[i], g_bsV[i]);
+	fclose(f);
+}
+
+random_skin_for(w)
+{
+	new cand[MAX_BOTSKINS], nc = 0;
+	for (new k = 0; k < g_bsCount; k++) if (g_bsWeapon[k] == w) cand[nc++] = k;
+	return nc ? cand[random_num(0, nc - 1)] : -1;
 }
 
 public fw_killed(victim, attacker, shouldgib)
@@ -466,33 +578,60 @@ public fw_killed(victim, attacker, shouldgib)
 public bot_pick_skin(id)
 {
 	if (!is_user_connected(id) || !is_user_bot(id) || is_user_alive(id)) return;
-	if (random_num(1, 100) > get_pcvar_num(g_pBotChance)) return;
-	new now = get_systime();
-	if (g_botLast[id] && now - g_botLast[id] < get_pcvar_num(g_pBotGap)) return;
-	if (now - g_botLastGlobal < get_pcvar_num(g_pBotGlobal)) return;
-	// doar skinuri pentru armele pe care botul le-a folosit (primara > pistol > cutit)
-	new cand[MAX_BOTSKINS], nc = 0, used = g_botUsed[id];
-	for (new k = 0; k < g_bsCount; k++)
-		if ((used & (1 << g_bsWeapon[k])) && g_bsWeapon[k] != CSW_KNIFE && !is_pistol(g_bsWeapon[k])) cand[nc++] = k;
-	if (!nc) for (new k = 0; k < g_bsCount; k++) if ((used & (1 << g_bsWeapon[k])) && g_bsWeapon[k] != CSW_KNIFE) cand[nc++] = k;
-	if (!nc) for (new k = 0; k < g_bsCount; k++) if (used & (1 << g_bsWeapon[k])) cand[nc++] = k;
-	if (!nc) return;
-	new i = cand[random_num(0, nc - 1)];
-	new key[32], cur[96];
-	formatex(key, charsmax(key), "BOT%d|%d", id, g_bsWeapon[i]);
-	if (TrieGetString(g_bv, key, cur, charsmax(cur)) && equal(cur, g_bsV[i])) return;
+	new name[32], key[48], cur[96], used = g_botUsed[id], i, say = -1, now = get_systime();
+	new owned[31], no = 0;
+	get_user_name(id, name, charsmax(name));
+
+	// armele folosite care nu au inca skin
+	for (new w = 1; w <= 30; w++)
+	{
+		if (!(used & (1 << w))) continue;
+		formatex(key, charsmax(key), "%s|%d", name, w);
+		if (TrieGetString(g_bv, key, cur, charsmax(cur))) { owned[no++] = w; continue; }
+		if ((i = random_skin_for(w)) == -1) continue;
+		set_bot_skin(name, i);
+		if (say == -1 || w != CSW_KNIFE) say = i;
+	}
+
+	// din cand in cand schimba un skin pe care il are deja
+	if (say == -1 && no && random_num(1, 100) <= get_pcvar_num(g_pBotChance)
+		&& now - g_botLast[id] >= get_pcvar_num(g_pBotGap) && now - g_botLastGlobal >= get_pcvar_num(g_pBotGlobal))
+	{
+		i = random_skin_for(owned[random_num(0, no - 1)]);
+		if (i != -1)
+		{
+			formatex(key, charsmax(key), "%s|%d", name, g_bsWeapon[i]);
+			TrieGetString(g_bv, key, cur, charsmax(cur));
+			if (!equal(cur, g_bsV[i])) { set_bot_skin(name, i); say = i; }
+		}
+	}
+	if (say == -1) return;
 	g_botLast[id] = now;
 	g_botLastGlobal = now;
-
-	formatex(key, charsmax(key), "BOT%d|%d", id, g_bsWeapon[i]);
-	TrieSetString(g_bv, key, g_bsV[i]);
-	if (g_bsP[i][0]) TrieSetString(g_bp, key, g_bsP[i]);
-	else TrieDeleteKey(g_bp, key);
-
-	if (get_pcvar_num(g_pBotAnnounce))
+	if (get_pcvar_num(g_pBotAnnounce) && now - g_botLastSay >= get_pcvar_num(g_pBotSayGap))
 	{
-		new name[32];
-		get_user_name(id, name, charsmax(name));
-		client_print(0, print_chat, "[IP-NET] %s si-a echipat skin-ul %s. Vrei si tu? Scrie /skins", name, g_bsName[i]);
+		g_botLastSay = now;
+		client_print(0, print_chat, "[IP-NET] %s si-a echipat skin-ul %s. Vrei si tu? Scrie /skins", name, g_bsName[say]);
 	}
+}
+
+// cati boti vii au skin in mana chiar acum
+public cmd_status()
+{
+	new players[32], num, id, v[96], p[96], bots = 0, sv = 0, sp = 0;
+	get_players(players, num, "ad");
+	for (new i = 0; i < num; i++)
+	{
+		id = players[i];
+		if (!is_user_bot(id)) continue;
+		pev(id, pev_viewmodel2, v, charsmax(v));
+		pev(id, pev_weaponmodel2, p, charsmax(p));
+		bots++;
+		new bool:hv = bool:TrieKeyExists(g_ok, v), bool:hp = bool:TrieKeyExists(g_ok, p);
+		if (hv) sv++;
+		if (hp) sp++;
+		if (!hv || !hp) server_print("[skins] fara skin: %s %s", v, p);
+	}
+	server_print("[skins] boti vii %d, cu skin %d, vizibil pe HLTV %d; skinuri boti %d, p_ %d, modele %d/512", bots, sv, sp, g_bsCount, g_pCount, g_maxIndex);
+	return PLUGIN_HANDLED;
 }
