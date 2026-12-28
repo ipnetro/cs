@@ -99,6 +99,7 @@ new g_LastAction[33];
 new g_LastGlobalAction;
 new g_BotGap[33];          // IP-NET 2.4: pauza proprie a fiecarui bot, ca sa nu mearga toti in acelasi ritm
 new g_NextGlobalAction;    // cand are voie urmatorul bot, cu pauza variabila
+new g_EventNext[13];        // de cand are voie alt bot la acelasi mic eveniment
 new g_LastActionKind = -1; // ce a facut botul de dinainte, ca urmatorul sa faca altceva
 new g_CvarMinGap;
 new g_CvarGlobalGap;
@@ -421,6 +422,18 @@ public CraftForBot(taskid)
         choice = random_num(0, 99);
     }
     g_LastActionKind = ActionKind(choice);
+
+    // IP-NET 2.4: la micile evenimente (giveaway, recompensa zilnica, tombola, ruleta, coinflip,
+    // jackpot) botii intra pe sarite: cam unul din doi sare peste, iar intre doi boti la acelasi
+    // eveniment trec 1-3 minute.
+    if (IsMiniEvent(g_LastActionKind))
+    {
+        if (now < g_EventNext[g_LastActionKind] || random_num(0, 99) < 50)
+        {
+            return;
+        }
+        g_EventNext[g_LastActionKind] = now + random_num(60, 180);
+    }
     if (get_pcvar_num(g_CvarDebug))
     {
         log_amx("[bot] %d actiune %d (bani %d, scraps %d, cutii %d, chei %d)", id, choice, get_user_money(id), get_user_scraps(id), get_user_cases(id), get_user_keys(id));
@@ -1411,6 +1424,12 @@ ActionKind(choice)
         }
     }
     return sizeof(limits);
+}
+
+bool:IsMiniEvent(kind)
+{
+    // 0 giveaway, 1 recompensa zilnica, 2 tombola, 7 ruleta, 9 coinflip, 12 jackpot
+    return kind == 0 || kind == 1 || kind == 2 || kind == 7 || kind == 9 || kind == 12;
 }
 
 ScheduleBotActivity(id)
