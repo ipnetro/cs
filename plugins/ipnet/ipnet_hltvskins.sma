@@ -1,5 +1,5 @@
 /*
- * IP-NET HLTV Skins 3.1: skinurile csgoclassy se văd și pe HLTV (AMX Mod X 1.10)
+ * IP-NET HLTV Skins 4.0: skinurile csgoclassy se văd și pe HLTV (AMX Mod X 1.10)
  *
  * Clientul conectat la HLTV nu primește v_model de la server. Îl calculează din p_model:
  *   ".../p_x.mdl" -> ".../v_x.mdl", iar ambele trebuie să fie precache.
@@ -8,11 +8,12 @@
  *
  * Motorul acceptă maxim 512 modele pe hartă. Versiunile 1.0 și 2.2 au depășit limita și au oprit serverul.
  * Măsurat pe css_dust2 (lista de resurse din demo-ul HLTV): 417 locuri ocupate fără noi. De la o hartă la alta diferă numărul de modele din hartă,
- * pe care îl citim din .bsp. Adăugăm cel mult MAX_P fișiere p_, cele mai folosite, și lăsăm RESERVE locuri libere.
+ * pe care îl citim din .bsp. Adăugăm cel mult MAX_SLOTS modele, pentru skinurile cele mai folosite, și lăsăm RESERVE locuri libere.
  * Pluginul nu cere niciun model în afară de aceste p_. Dacă încărcarea hărții cade, harta rămâne fără p_.
  *
- * Skinurile care stau mai multe într-un fișier (bodypart 0, 1, 2...) nu se pot arăta exact, HLTV ar arăta mereu
- * prima variantă. Pentru ele se arată arma [DEFAULT] din csgoclassy.
+ * Skinurile care stau mai multe într-un fișier (body 0, 1, 2...): HLTV aruncă body-ul și ar arăta mereu primul.
+ * Pentru ele există fișiere separate, models/csgoclassyv2/hltv/v_<fisier>_<body>.mdl. Un astfel de skin ocupă
+ * două locuri (v_ și p_). Dacă skinul nu are fișier separat încărcat, se arată arma [DEFAULT] din csgoclassy.
  *
  * Fișiere: data/ipnet_hltvskins/<harta>.txt, use.txt
  * Cvar: ipnet_hltvskins 1    Comandă server: ipnet_hltvskins_status
@@ -22,29 +23,32 @@
 #include <fakemeta>
 
 #define PLUGIN  "IP-NET HLTV Skins"
-#define VERSION "3.1"
+#define VERSION "4.0"
 #define AUTHOR  "IP-NET"
 
 #define MODEL_LIMIT 512
-#define RESERVE     50            // locuri lăsate mereu libere
-#define MAX_P       20            // cel mult atâtea p_ pe hartă
+#define RESERVE     30            // locuri lăsate mereu libere
+#define MAX_SLOTS   65            // cel mult atâtea modele adăugate pe hartă
+#define SPLIT_DIR   "models/csgoclassyv2/hltv"
 #define REF_MAP     "css_dust2"   // harta pe care s-a măsurat
 #define REF_TOTAL   417
-#define MAX_SKINS   256
+#define MAX_SKINS   512
 
-enum _:Skin { S_USE, S_WEAPON, S_V[96] };
+enum _:Skin { S_USE, S_WEAPON, S_COST, S_KEY[96], S_V[96] };
 
 new Array:g_skins, Trie:g_p, Trie:g_use;
-new Trie:g_src;             // v_ din mână -> v_ arătat pe HLTV
+new Trie:g_src;             // v_ din mână -> v_ [DEFAULT] sau el însuși
+new Trie:g_bodies;          // v_ cu mai multe skinuri -> câte are
 new g_dir[128], g_map[64], g_mapFile[192];
 new g_count, g_skipped, g_budget, g_total, g_pOn, bool:g_blocked;
-new g_lastV[33], g_lastW[33];
+new g_lastV[33], g_lastW[33], g_lastB[33];
 
 public plugin_precache()
 {
 	g_p = TrieCreate();
 	g_use = TrieCreate();
 	g_src = TrieCreate();
+	g_bodies = TrieCreate();
 	g_skins = ArrayCreate(Skin);
 
 	get_datadir(g_dir, charsmax(g_dir));
@@ -71,7 +75,7 @@ public plugin_precache()
 	new ref = bsp_models(REF_MAP), cur = bsp_models(g_map);
 	if (ref < 1 || cur < 1) { log_amx("[hltvskins] nu pot citi harta, nu adaug modele"); return; }
 	g_total = REF_TOTAL - ref + cur;
-	g_budget = min(MAX_P, MODEL_LIMIT - RESERVE - g_total);
+	g_budget = min(MAX_SLOTS, MODEL_LIMIT - RESERVE - g_total);
 	if (g_budget < 1) { g_budget = 0; log_amx("[hltvskins] %s: cam %d modele, nu mai este loc", g_map, g_total); return; }
 
 	save_map("loading");
@@ -79,8 +83,8 @@ public plugin_precache()
 	for (new i = 0; i < ArraySize(g_skins); i++)
 	{
 		ArrayGetArray(g_skins, i, s);
-		if (g_count >= g_budget) { g_skipped++; continue; }
-		add_p(s[S_WEAPON], s[S_V]);
+		if (g_count + s[S_COST] > g_budget) { g_skipped++; continue; }
+		add_p(s);
 	}
 }
 
@@ -147,8 +151,12 @@ load_skins()
 	{
 		ArrayGetString(models, i, model, charsmax(model));
 		new w = ArrayGetCell(weapons, i);
-		if (TrieGetCell(lines, model, n) && n == 1) list_skin(w, model);
-		else if (def[w][0] && !TrieKeyExists(g_src, model)) TrieSetString(g_src, model, def[w]);
+		if (TrieGetCell(lines, model, n) && n == 1) { list_skin(w, model); continue; }
+		if (def[w][0] && !TrieKeyExists(g_src, model)) TrieSetString(g_src, model, def[w]);
+		n = mdl_bodies(model);
+		if (n < 2) continue;
+		TrieSetCell(g_bodies, model, n);
+		for (new k = 0; k < n; k++) list_split(w, model, k);
 	}
 	TrieDestroy(lines);
 	ArrayDestroy(models);
@@ -158,14 +166,48 @@ load_skins()
 
 list_skin(weapon, const v[])
 {
-	new s[Skin], p[128];
-	if (contain(v, "..") != -1 || strlen(v) > charsmax(s[S_V]) || ArraySize(g_skins) >= MAX_SKINS) return;
+	new p[128];
 	if (TrieKeyExists(g_src, v) || !p_name(v, p, charsmax(p)) || !file_exists(v)) return;
 	TrieSetString(g_src, v, v);
+	push_skin(weapon, v, v, 1);
+}
+
+list_split(weapon, const model[], k)
+{
+	new v[96], key[96], slash;
+	for (new i = 0; model[i]; i++) if (model[i] == '/') slash = i;
+	formatex(v, charsmax(v), "%s%s", SPLIT_DIR, model[slash]);
+	replace(v, charsmax(v), ".mdl", "");
+	format(v, charsmax(v), "%s_%d.mdl", v, k);
+	if (!file_exists(v)) return;
+	formatex(key, charsmax(key), "%s#%d", model, k);
+	push_skin(weapon, key, v, 2);
+}
+
+push_skin(weapon, const key[], const v[], cost)
+{
+	new s[Skin];
+	if (contain(v, "..") != -1 || strlen(key) > 90 || strlen(v) > 90 || ArraySize(g_skins) >= MAX_SKINS) return;
+	copy(s[S_KEY], charsmax(s[S_KEY]), key);
 	copy(s[S_V], charsmax(s[S_V]), v);
 	s[S_WEAPON] = weapon;
-	if (!TrieGetCell(g_use, v, s[S_USE])) s[S_USE] = 0;
+	s[S_COST] = cost;
+	if (!TrieGetCell(g_use, key, s[S_USE])) s[S_USE] = 0;
 	ArrayPushArray(g_skins, s);
+}
+
+// Câte skinuri are primul bodypart al unui .mdl
+mdl_bodies(const model[])
+{
+	new v[4], f = fopen(model, "rb");
+	if (!f) return 0;
+	fseek(f, 208, SEEK_SET);
+	fread(f, v[0], BLOCK_INT);
+	fseek(f, v[0] + 64, SEEK_SET);
+	fread(f, v[1], BLOCK_INT);
+	fread(f, v[2], BLOCK_INT);
+	fclose(f);
+	return (v[2] == 1 && 0 < v[1] < 100) ? v[1] : 0;
 }
 
 public sort_use(Array:arr, const a[], const b[])
@@ -181,21 +223,22 @@ bool:p_name(const v[], p[], len)
 	return true;
 }
 
-add_p(weapon, const v[])
+add_p(const s[Skin])
 {
 	new p[128], std[64], wname[32];
-	p_name(v, p, charsmax(p));
+	if (!p_name(s[S_V], p, charsmax(p))) return;
 	if (!file_exists(p))
 	{
-		get_weaponname(weapon, wname, charsmax(wname));
+		get_weaponname(s[S_WEAPON], wname, charsmax(wname));
 		replace(wname, charsmax(wname), "weapon_", "");
 		if (equal(wname, "mp5navy")) copy(wname, charsmax(wname), "mp5");
 		formatex(std, charsmax(std), "models/p_%s.mdl", wname);
 		if (!file_exists(std) || !copy_file(std, p)) { log_amx("[hltvskins] nu pot face %s din %s", p, std); return; }
 	}
+	if (s[S_COST] == 2) precache_model(s[S_V]);
 	precache_model(p);
-	TrieSetString(g_p, v, p);
-	g_count++;
+	TrieSetString(g_p, s[S_KEY], p);
+	g_count += s[S_COST];
 }
 
 bool:copy_file(const from[], const to[])
@@ -238,48 +281,73 @@ public plugin_init()
 public plugin_cfg()
 {
 	if (!g_blocked) save_map("ok");
-	log_amx("[hltvskins] %s: cam %d modele, %d p_ adaugate, %d sarite", g_map, g_total, g_count, g_skipped);
+	log_amx("[hltvskins] %s: cam %d modele, %d adaugate, %d sarite", g_map, g_total, g_count, g_skipped);
 }
 
-public plugin_end()
+public plugin_end() save_use();
+
+save_use()
 {
-	new path[192], s[Skin], n;
+	new path[192], key[96], n;
 	formatex(path, charsmax(path), "%s/use.txt", g_dir);
 	new f = fopen(path, "wt");
 	if (!f) return;
-	for (new i = 0; i < ArraySize(g_skins); i++)
+	new TrieIter:it = TrieIterCreate(g_use);
+	while (!TrieIterEnded(it))
 	{
-		ArrayGetArray(g_skins, i, s);
-		if (TrieGetCell(g_use, s[S_V], n) && n > 0) fprintf(f, "%d ^"%s^"^n", n, s[S_V]);
+		TrieIterGetKey(it, key, charsmax(key));
+		if (TrieIterGetCell(it, n) && n > 0) fprintf(f, "%d ^"%s^"^n", n, key);
+		TrieIterNext(it);
 	}
+	TrieIterDestroy(it);
 	fclose(f);
+}
+
+count_use(const key[])
+{
+	new n;
+	if (!TrieGetCell(g_use, key, n)) n = 0;
+	TrieSetCell(g_use, key, n + 1);
+}
+
+// Fișierul p_ pentru ce are jucătorul în mână; count = numără folosirea
+bool:hand_p(id, p[], len, bool:count)
+{
+	static vm[128], src[96], key[128];
+	new n;
+	pev(id, pev_viewmodel2, vm, charsmax(vm));
+	if (!vm[0]) return false;
+	if (TrieGetCell(g_bodies, vm, n))
+	{
+		formatex(key, charsmax(key), "%s#%d", vm, max(0, pev(id, pev_body)) % n);
+		if (count) count_use(key);
+		if (TrieGetString(g_p, key, p, len)) return true;
+	}
+	if (!TrieGetString(g_src, vm, src, charsmax(src))) return false;
+	if (count) count_use(src);
+	return bool:TrieGetString(g_p, src, p, len);
 }
 
 public client_putinserver(id)
 {
 	g_lastV[id] = 0;
 	g_lastW[id] = 0;
+	g_lastB[id] = -1;
 }
 
 public fw_postthink(id)
 {
 	if (id < 1 || id > 32) return FMRES_IGNORED;
-	new v = pev(id, pev_viewmodel), w = pev(id, pev_weaponmodel);
-	if (v == g_lastV[id] && w == g_lastW[id]) return FMRES_IGNORED;
-	new bool:changed = (v != g_lastV[id]);
+	new v = pev(id, pev_viewmodel), w = pev(id, pev_weaponmodel), b = pev(id, pev_body);
+	if (v == g_lastV[id] && w == g_lastW[id] && b == g_lastB[id]) return FMRES_IGNORED;
+	new bool:changed = (v != g_lastV[id] || b != g_lastB[id]);
 	g_lastV[id] = v;
 	g_lastW[id] = w;
+	g_lastB[id] = b;
 	if (!is_user_alive(id)) return FMRES_IGNORED;
 
-	static vm[128], src[96], wm[128], p[128], n;
-	pev(id, pev_viewmodel2, vm, charsmax(vm));
-	if (!vm[0] || !TrieGetString(g_src, vm, src, charsmax(src))) return FMRES_IGNORED;
-	if (changed)
-	{
-		if (!TrieGetCell(g_use, src, n)) n = 0;
-		TrieSetCell(g_use, src, n + 1);
-	}
-	if (!get_pcvar_num(g_pOn) || !TrieGetString(g_p, src, p, charsmax(p))) return FMRES_IGNORED;
+	static wm[128], p[128];
+	if (!hand_p(id, p, charsmax(p), changed) || !get_pcvar_num(g_pOn)) return FMRES_IGNORED;
 	pev(id, pev_weaponmodel2, wm, charsmax(wm));
 	if (!wm[0] || contain(wm, "shield") != -1 || equal(wm, p)) return FMRES_IGNORED;
 	set_pev(id, pev_weaponmodel2, p);
@@ -289,16 +357,21 @@ public fw_postthink(id)
 
 public cmd_status()
 {
-	new players[32], num, vm[128], src[96], wm[128], p[128], ok = 0;
+	new players[32], num, vm[128], wm[128], p[128], ok = 0, exact = 0;
 	get_players(players, num, "ah");
 	for (new i = 0; i < num; i++)
 	{
 		pev(players[i], pev_viewmodel2, vm, charsmax(vm));
 		pev(players[i], pev_weaponmodel2, wm, charsmax(wm));
-		if (TrieGetString(g_src, vm, src, charsmax(src)) && TrieGetString(g_p, src, p, charsmax(p)) && equal(p, wm)) ok++;
-		else server_print("[hltvskins] standard: %s %s", vm, wm);
+		if (hand_p(players[i], p, charsmax(p), false) && equal(p, wm))
+		{
+			ok++;
+			if (!TrieKeyExists(g_bodies, vm) || contain(p, "/hltv/") != -1) exact++;
+		}
+		else server_print("[hltvskins] standard: %s#%d %s", vm, pev(players[i], pev_body), wm);
 	}
-	server_print("[hltvskins] %s %s: vii %d, vizibili pe HLTV %d; p_ %d, sarite %d, modele %d+%d/512%s",
-		VERSION, g_map, num, ok, g_count, g_skipped, g_total, g_count, g_blocked ? ", blocat" : "");
+	save_use();
+	server_print("[hltvskins] %s %s: vii %d, vizibili pe HLTV %d, exact ca pe server %d; sarite %d, modele %d+%d/512%s",
+		VERSION, g_map, num, ok, exact, g_skipped, g_total, g_count, g_blocked ? ", blocat" : "");
 	return PLUGIN_HANDLED;
 }
