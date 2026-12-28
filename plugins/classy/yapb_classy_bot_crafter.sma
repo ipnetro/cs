@@ -1,7 +1,7 @@
 #include <amxmodx>
 #include <amxmisc>
 #define PLUGIN  "YaPB Classy Player"
-#define VERSION "2.5"
+#define VERSION "2.5.1"
 #define AUTHOR  "Codex"
 #pragma dynamic 16384
 #define MAX_SKINS 450
@@ -1520,7 +1520,8 @@ LoadSkinWeaponIds()
             }
             continue;
         }
-        if (!inSkins || g_SkinCount >= MAX_SKINS)
+        // Doar liniile de skin (incep cu ghilimele), altfel numerotarea se decaleaza fata de csgoclassy.
+        if (!inSkins || line[0] != '"' || g_SkinCount >= MAX_SKINS)
         {
             continue;
         }
