@@ -1,5 +1,5 @@
 /*
- * IP-NET HLTV Skins 4.0: skinurile csgoclassy se văd și pe HLTV (AMX Mod X 1.10)
+ * IP-NET HLTV Skins 4.1: skinurile csgoclassy se văd și pe HLTV (AMX Mod X 1.10)
  *
  * Clientul conectat la HLTV nu primește v_model de la server. Îl calculează din p_model:
  *   ".../p_x.mdl" -> ".../v_x.mdl", iar ambele trebuie să fie precache.
@@ -15,6 +15,9 @@
  * Pentru ele există fișiere separate, models/csgoclassyv2/hltv/v_<fisier>_<body>.mdl. Un astfel de skin ocupă
  * două locuri (v_ și p_). Dacă skinul nu are fișier separat încărcat, se arată arma [DEFAULT] din csgoclassy.
  *
+ * configs/ipnet_hltvskins.ini: ce se încarcă primul, câte o cheie pe linie (cale de la models/csgoclassyv2/, #body la
+ * fișierele cu mai multe skinuri). Restul locurilor merg la cele mai folosite.
+ * Native: ipnet_hltv_skin(const model[], body) = 1 dacă skinul se vede exact pe HLTV pe harta asta.
  * Fișiere: data/ipnet_hltvskins/<harta>.txt, use.txt
  * Cvar: ipnet_hltvskins 1    Comandă server: ipnet_hltvskins_status
  */
@@ -22,8 +25,10 @@
 #include <amxmisc>
 #include <fakemeta>
 
+#pragma dynamic 32768
+
 #define PLUGIN  "IP-NET HLTV Skins"
-#define VERSION "4.0"
+#define VERSION "4.1"
 #define AUTHOR  "IP-NET"
 
 #define MODEL_LIMIT 512
@@ -36,7 +41,7 @@
 
 enum _:Skin { S_USE, S_WEAPON, S_COST, S_KEY[96], S_V[96] };
 
-new Array:g_skins, Trie:g_p, Trie:g_use;
+new Array:g_skins, Trie:g_p, Trie:g_use, Trie:g_first;
 new Trie:g_src;             // v_ din mână -> v_ [DEFAULT] sau el însuși
 new Trie:g_bodies;          // v_ cu mai multe skinuri -> câte are
 new g_dir[128], g_map[64], g_mapFile[192];
@@ -47,6 +52,7 @@ public plugin_precache()
 {
 	g_p = TrieCreate();
 	g_use = TrieCreate();
+	g_first = TrieCreate();
 	g_src = TrieCreate();
 	g_bodies = TrieCreate();
 	g_skins = ArrayCreate(Skin);
@@ -58,6 +64,7 @@ public plugin_precache()
 	formatex(g_mapFile, charsmax(g_mapFile), "%s/%s.txt", g_dir, g_map);
 
 	load_use();
+	load_first();
 	load_skins();
 
 	// "loading" rămas în fișierul hărții înseamnă că încărcarea trecută a căzut
@@ -114,6 +121,24 @@ load_use()
 		fgets(f, line, charsmax(line));
 		trim(line);
 		if (parse(line, n, charsmax(n), v, charsmax(v)) == 2) TrieSetCell(g_use, v, str_to_num(n));
+	}
+	fclose(f);
+}
+
+load_first()
+{
+	new path[160], line[128], n;
+	get_configsdir(path, charsmax(path));
+	add(path, charsmax(path), "/ipnet_hltvskins.ini");
+	new f = fopen(path, "rt");
+	if (!f) return;
+	while (!feof(f))
+	{
+		fgets(f, line, charsmax(line));
+		trim(line);
+		if (!line[0] || line[0] == ';') continue;
+		format(line, charsmax(line), "models/csgoclassyv2/%s", line);
+		TrieSetCell(g_first, line, n++);
 	}
 	fclose(f);
 }
@@ -192,7 +217,9 @@ push_skin(weapon, const key[], const v[], cost)
 	copy(s[S_V], charsmax(s[S_V]), v);
 	s[S_WEAPON] = weapon;
 	s[S_COST] = cost;
-	if (!TrieGetCell(g_use, key, s[S_USE])) s[S_USE] = 0;
+	new line;
+	if (TrieGetCell(g_first, key, line)) s[S_USE] = 1000000000 - line;
+	else if (!TrieGetCell(g_use, key, s[S_USE])) s[S_USE] = 0;
 	ArrayPushArray(g_skins, s);
 }
 
@@ -268,6 +295,22 @@ save_map(const state_[])
 	if (!f) return;
 	fputs(f, state_);
 	fclose(f);
+}
+
+public plugin_natives()
+{
+	register_library("ipnet_hltvskins");
+	register_native("ipnet_hltv_skin", "native_skin");
+}
+
+public native_skin(plugin, params)
+{
+	new model[96], key[108], n;
+	get_string(1, model, charsmax(model));
+	if (!g_p) return 0;
+	if (!TrieGetCell(g_bodies, model, n)) return TrieKeyExists(g_p, model);
+	formatex(key, charsmax(key), "%s#%d", model, max(0, get_param(2)) % n);
+	return TrieKeyExists(g_p, key);
 }
 
 public plugin_init()

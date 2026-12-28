@@ -1,8 +1,9 @@
 #include <amxmodx>
 #include <amxmisc>
 #define PLUGIN  "YaPB Classy Player"
-#define VERSION "2.4"
+#define VERSION "2.5"
 #define AUTHOR  "Codex"
+#pragma dynamic 16384
 #define MAX_SKINS 450
 #define TRADE_OFFER_COOLDOWN 600
 #define GIFT_COOLDOWN 86400
@@ -23,6 +24,8 @@ native get_user_keys(id);
 native get_user_money(id);
 native set_user_money(id, amount);
 native get_user_skins(id, skinid);
+native set_user_skins(id, skinid, amount);
+native ipnet_hltv_skin(const model[], body);   // ipnet_hltvskins: skinul se vede exact pe HLTV
 native getWeaponSkinId(id, weaponid);
 native is_user_logged(id);
 
@@ -65,6 +68,9 @@ new g_SkinHandler = -1;
 new g_SkinCount;
 new g_SkinWeapon[MAX_SKINS];
 new g_SkinCost[MAX_SKINS];
+new g_SkinModel[MAX_SKINS][80];
+new g_SkinBody[MAX_SKINS];
+new bool:g_NoHltv;
 new g_LastTradeOffer[33];
 new g_LastCoinflipOffer[33];
 new g_LastGift[33];
@@ -560,6 +566,7 @@ public CraftForBot(taskid)
 
     if (craftedSkin >= 0)
     {
+        craftedSkin = SwapForVisibleSkin(id, craftedSkin);
         EquipOwnedSkin(id, craftedSkin);
     }
 }
@@ -1486,10 +1493,12 @@ LoadSkinWeaponIds()
 {
     new configDir[128], file[192], line[256];
     get_configsdir(configDir, charsmax(configDir));
-    formatex(file, charsmax(file), "%s/csgoclassy.ini", configDir);
+    formatex(file, charsmax(file), "%s/csgoclassy/csgoclassy.ini", configDir);
 
     new lineNumber = 0, length, bool:inSkins = false;
-    new weaponText[8], skinName[64], model[128], skinType[8], chance[8], cost[8], body[8];
+    // IP-NET 2.5: fisierul folosit de csgoclassy e in configs/csgoclassy/. Pana la 2.4 se citea alt fisier,
+    // cu alta ordine, asa ca botii alegeau skinul la arma gresita si ramaneau cu arma simpla.
+    new weaponText[8], skinName[64], model[128], chance[8], cost[8], body[8];
 
     while (read_file(file, lineNumber++, line, charsmax(line), length))
     {
@@ -1520,7 +1529,6 @@ LoadSkinWeaponIds()
             weaponText, charsmax(weaponText),
             skinName, charsmax(skinName),
             model, charsmax(model),
-            skinType, charsmax(skinType),
             chance, charsmax(chance),
             cost, charsmax(cost),
             body, charsmax(body));
@@ -1529,6 +1537,8 @@ LoadSkinWeaponIds()
         {
             g_SkinWeapon[g_SkinCount] = str_to_num(weaponText);
             g_SkinCost[g_SkinCount] = str_to_num(cost);
+            copy(g_SkinModel[g_SkinCount], charsmax(g_SkinModel[]), model);
+            g_SkinBody[g_SkinCount] = str_to_num(body);
             g_SkinCount++;
         }
     }
@@ -1537,6 +1547,58 @@ LoadSkinWeaponIds()
     {
         log_amx("No skins were read from csgoclassy.ini; bots will craft but may not auto-equip.");
     }
+}
+
+bool:IsVisibleSkin(skin)
+{
+    // Fara ipnet_hltvskins toate skinurile sunt bune.
+    return g_NoHltv || ipnet_hltv_skin(g_SkinModel[skin], g_SkinBody[skin]) != 0;
+}
+
+// Botul poarta doar skinuri care se vad la fel pe HLTV: daca a craftat altul, il schimba cu unul din lista,
+// de preferat la aceeasi arma.
+SwapForVisibleSkin(id, skin)
+{
+    if (IsVisibleSkin(skin))
+    {
+        return skin;
+    }
+    new same[MAX_SKINS], sameCount, other[MAX_SKINS], otherCount;
+    for (new i = 0; i < g_SkinCount; i++)
+    {
+        if (!IsVisibleSkin(i))
+        {
+            continue;
+        }
+        other[otherCount++] = i;
+        if (g_SkinWeapon[i] == g_SkinWeapon[skin])
+        {
+            same[sameCount++] = i;
+        }
+    }
+    if (!otherCount)
+    {
+        return skin;
+    }
+    new pick = sameCount ? same[random_num(0, sameCount - 1)] : other[random_num(0, otherCount - 1)];
+    set_user_skins(id, skin, max(0, get_user_skins(id, skin) - 1));
+    set_user_skins(id, pick, get_user_skins(id, pick) + 1);
+    return pick;
+}
+
+public plugin_natives()
+{
+    set_native_filter("NativeFilter");
+}
+
+public NativeFilter(const name[], index, trap)
+{
+    if (equal(name, "ipnet_hltv_skin"))
+    {
+        g_NoHltv = true;
+        return PLUGIN_HANDLED;
+    }
+    return PLUGIN_CONTINUE;
 }
 
 EquipOwnedSkin(id, preferredSkin)
@@ -1553,7 +1615,7 @@ EquipOwnedSkin(id, preferredSkin)
         for (new offset = 0; offset < g_SkinCount; offset++)
         {
             new candidate = (start + offset) % g_SkinCount;
-            if (get_user_skins(id, candidate) > 0)
+            if (get_user_skins(id, candidate) > 0 && IsVisibleSkin(candidate))
             {
                 skin = candidate;
                 break;
