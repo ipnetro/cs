@@ -21,7 +21,7 @@
 #include <fakemeta>
 
 #define PLUGIN  "IP-NET HLTV Skins"
-#define VERSION "2.1"
+#define VERSION "2.2"
 #define AUTHOR  "IP-NET"
 
 #define MODEL_LIMIT 512
@@ -223,7 +223,7 @@ public plugin_cfg()
 	{
 		ArrayGetString(g_all, i, model, charsmax(model));
 		if (!file_exists(model)) continue;
-		idx = precache_model(model);
+		idx = engfunc(EngFunc_PrecacheModel, model);
 		if (idx > g_maxIndex) g_maxIndex = idx;
 	}
 	// Se păstrează cel mai mare număr văzut pe harta asta
