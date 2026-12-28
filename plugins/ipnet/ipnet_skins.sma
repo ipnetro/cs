@@ -27,8 +27,8 @@
  * 1.5: skinurile se văd și pe HLTV. Clientul conectat la HLTV nu primește v_model de la server, ci îl
  *      calculează din p_model (".../p_x.mdl" -> ".../v_x.mdl"). De aceea fiecare skin are acum și un p_ cu
  *      același nume (copie după p_ standard, făcută automat de plugin dacă lipsește).
- *      Boții craftează câte un skin la fiecare moarte, pentru armele folosite, și îl păstrează și pe harta următoare
- *      (data/webpanel/botskins.tsv). Chance/gap se aplică doar când schimbă un skin pe care îl au deja.
+ *      Boții craftează câte un skin doar când sunt morți, în ritmul din 1.4 (chance/gap), și îl păstrează și pe harta următoare
+ *      (data/webpanel/botskins.tsv).
  *      Cvar nou: ipnet_skins_bots_announce_gap 90. Comandă server: ipnet_skins_status
  *
  * Modelele noi se încarcă doar la schimbarea hărții (limitare CS 1.6: precache).
@@ -584,6 +584,10 @@ public bot_pick_skin(id)
 {
 	if (!is_user_connected(id) || !is_user_bot(id) || is_user_alive(id)) return;
 	new name[32], key[48], cur[96], used = g_botUsed[id], i, say = -1, now = get_systime();
+	// acelasi ritm ca in 1.4: sansa, pauza per bot si pauza intre boti, pentru orice craft
+	if (random_num(1, 100) > get_pcvar_num(g_pBotChance)) return;
+	if (g_botLast[id] && now - g_botLast[id] < get_pcvar_num(g_pBotGap)) return;
+	if (now - g_botLastGlobal < get_pcvar_num(g_pBotGlobal)) return;
 	new owned[31], no = 0;
 	get_user_name(id, name, charsmax(name));
 
@@ -601,9 +605,8 @@ public bot_pick_skin(id)
 	}
 	if (best != -1) { set_bot_skin(name, best); say = best; }
 
-	// din cand in cand schimba un skin pe care il are deja
-	if (say == -1 && no && random_num(1, 100) <= get_pcvar_num(g_pBotChance)
-		&& now - g_botLast[id] >= get_pcvar_num(g_pBotGap) && now - g_botLastGlobal >= get_pcvar_num(g_pBotGlobal))
+	// are deja skin la tot ce a folosit: isi schimba unul
+	if (say == -1 && no)
 	{
 		i = random_skin_for(owned[random_num(0, no - 1)]);
 		if (i != -1)
