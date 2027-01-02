@@ -1,7 +1,7 @@
 #include <amxmodx>
 #include <amxmisc>
 #define PLUGIN  "YaPB Classy Player"
-#define VERSION "2.9.1"
+#define VERSION "2.9.2"
 #define AUTHOR  "Codex"
 #pragma dynamic 16384
 #define MAX_SKINS 450
@@ -1296,6 +1296,9 @@ bool:TryUpgradeSkin(id)
 
     // Direct lista de skinuri din meniul Upgrade: meniurile de dinainte doar s-ar aduna in memorie,
     // fiindca un bot nu le inchide niciodata.
+    // 2.9.2: csgoclassy pune "niciun skin ales" (-1) doar la jucatori; la boti ramane 0 si refuza orice upgrade.
+    // Raspunsul "No" la confirmare il pune pe -1 si nu face altceva.
+    CallMenuHandler(g_UpgradeConfirmHandler, id, 0, -1);
     new skinMenu = menu_create("Classy upgrade skin", "BotMenuDummy");
     new skinText[8];
     num_to_str(selected, skinText, charsmax(skinText));
