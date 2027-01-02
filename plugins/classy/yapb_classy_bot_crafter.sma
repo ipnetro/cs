@@ -19,6 +19,8 @@
 #define TASK_BOT_DRESS 8700
 #define TASK_SAVE_BOTS 9000
 #define TASK_BOT_UPGRADE 9100
+#define SAVE_LEN 4200        // destul pentru toate skinurile unui bot; la 2.8 (1024) se taia dupa vreo 185 si restul se pierdeau
+#define UPGRADES_PER_PASS 5
 #define SKIN_LIMIT 5          // ca in csgoclassy: cel mult 5 bucati din acelasi skin, iar upgrade-ul cere exact 5
 
 native force_user_login(id);
@@ -230,7 +232,7 @@ LoadSavedBots()
     {
         return;
     }
-    static line[1100], data[1024];
+    static line[SAVE_LEN + 64], data[SAVE_LEN];
     new name[32];
     fgets(f, line, charsmax(line));
     if (str_to_num(line) != g_SkinCount)
@@ -266,7 +268,7 @@ RestoreBot(id)
         return;
     }
     g_Restored[id] = true;
-    static data[1024], part[16], amount[8], stt[4];
+    static data[SAVE_LEN], part[16], amount[8], stt[4];
     new name[32], field;
     if (!g_Saved || !BotKey(id, name, charsmax(name)) || !TrieGetString(g_Saved, name, data, charsmax(data)))
     {
@@ -304,7 +306,7 @@ RestoreBot(id)
 
 public SaveBots()
 {
-    static data[1024];
+    static data[SAVE_LEN];
     new name[32], bool:any;
     for (new id = 1; id <= 32; id++)
     {
@@ -459,7 +461,7 @@ public UpgradeBots()
     {
         if (g_Restored[id] && is_user_connected(id) && is_user_bot(id) && !is_user_alive(id) && is_user_logged(id))
         {
-            TryUpgradeSkin(id);
+            for (new n = 0; n < UPGRADES_PER_PASS && TryUpgradeSkin(id); n++) {}
         }
     }
 }
@@ -1284,28 +1286,9 @@ bool:TryUpgradeSkin(id)
         return false;
     }
 
-    new weapon = g_SkinWeapon[selected];
+    // Direct lista de skinuri din meniul Upgrade: meniurile de dinainte doar s-ar aduna in memorie,
+    // fiindca un bot nu le inchide niciodata.
     g_UpgradeConfirmPending[id] = 0;
-    new mainMenu = menu_create("Classy main menu", "BotMenuDummy");
-    menu_additem(mainMenu, "Upgrade", "5", 0, -1);
-    CallTextMenuHandler(g_MainHandler, id, mainMenu, 0);
-    CallMenuHandler(g_UpgradeIntroHandler, id, 1, -1, true);
-
-    new weaponMenu = menu_create("Classy upgrade weapon", "BotMenuDummy");
-    new weaponText[8];
-    num_to_str(weapon, weaponText, charsmax(weaponText));
-    menu_additem(weaponMenu, "Weapon", weaponText, 0, -1);
-    if (callfunc_begin_i(g_WeaponsHandler, g_ClassyPlugin) != 1)
-    {
-        menu_destroy(weaponMenu);
-        return false;
-    }
-    callfunc_push_int(id);
-    callfunc_push_int(weaponMenu);
-    callfunc_push_int(0);
-    callfunc_end();
-    menu_destroy(weaponMenu);
-
     new skinMenu = menu_create("Classy upgrade skin", "BotMenuDummy");
     new skinText[8];
     num_to_str(selected, skinText, charsmax(skinText));
@@ -1321,7 +1304,17 @@ bool:TryUpgradeSkin(id)
         return false;
     }
     g_UpgradeConfirmPending[id] = 0;
-    CallMenuHandler(g_UpgradeConfirmHandler, id, 1, -1);
+    // Raspunde "Yes" chiar in meniul de confirmare deschis de Classy, care il si inchide.
+    new oldMenu, confirmMenu = -1;
+    player_menu_info(id, oldMenu, confirmMenu);
+    if (confirmMenu >= 0)
+    {
+        CallTextMenuHandler(g_UpgradeConfirmHandler, id, confirmMenu, 1);
+    }
+    else
+    {
+        CallMenuHandler(g_UpgradeConfirmHandler, id, 1, -1);
+    }
     if (get_user_skins(id, selected) >= SKIN_LIMIT)
     {
         g_UpgradeRefused[id][selected] = true;
