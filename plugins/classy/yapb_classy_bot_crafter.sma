@@ -270,7 +270,20 @@ RestoreBot(id)
     g_Restored[id] = true;
     static data[SAVE_LEN], part[16], amount[8], stt[4];
     new name[32], field;
-    if (!g_Saved || !BotKey(id, name, charsmax(name)) || !TrieGetString(g_Saved, name, data, charsmax(data)))
+    if (!g_Saved || !BotKey(id, name, charsmax(name)))
+    {
+        return;
+    }
+    // 2.9: csgoclassy nu curata locul cand intra un bot, deci botul nou mostenea tot ce avea cel dinainte
+    // si, harta dupa harta, toti ajungeau cu 5 bucati din aproape orice. Porneste curat, apoi primeste ce e al lui.
+    for (new i = 0; i < g_SkinCount; i++)
+    {
+        SetBotSkins(id, i, 0);
+    }
+    set_user_scraps(id, 0);
+    set_user_cases(id, 0);
+    set_user_keys(id, 0);
+    if (!TrieGetString(g_Saved, name, data, charsmax(data)))
     {
         return;
     }
@@ -280,9 +293,9 @@ RestoreBot(id)
         new value = str_to_num(part);
         switch (field++)
         {
-            case 0: if (value > get_user_scraps(id)) set_user_scraps(id, value);
-            case 1: if (value > get_user_cases(id)) set_user_cases(id, value);
-            case 2: if (value > get_user_keys(id)) set_user_keys(id, value);
+            case 0: set_user_scraps(id, value);
+            case 1: set_user_cases(id, value);
+            case 2: set_user_keys(id, value);
             default:
             {
                 new skin[8];
@@ -294,10 +307,7 @@ RestoreBot(id)
                 if (0 <= value < g_SkinCount && str_to_num(have) > 0)
                 {
                     g_BotStt[id][value] = str_to_num(stt) == 1;
-                    if (g_BotStt[id][value] || str_to_num(have) > get_user_skins(id, value))
-                    {
-                        SetBotSkins(id, value, max(str_to_num(have), get_user_skins(id, value)));
-                    }
+                    SetBotSkins(id, value, str_to_num(have));
                 }
             }
         }
@@ -921,7 +931,10 @@ public CraftForBot(taskid)
     {
         craftedSkin = SwapForVisibleSkin(id, craftedSkin);
         TryUpgradeSkin(id);
-        EquipOwnedSkin(id, craftedSkin);
+        if (IsVisibleSkin(craftedSkin))
+        {
+            EquipOwnedSkin(id, craftedSkin);
+        }
     }
 }
 
