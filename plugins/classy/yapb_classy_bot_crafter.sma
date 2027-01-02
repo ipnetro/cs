@@ -1,8 +1,9 @@
 #include <amxmodx>
 #include <amxmisc>
 #define PLUGIN  "YaPB Classy Player"
-#define VERSION "2.2"
+#define VERSION "2.9"
 #define AUTHOR  "Codex"
+#pragma dynamic 16384
 #define MAX_SKINS 450
 #define TRADE_OFFER_COOLDOWN 600
 #define GIFT_COOLDOWN 86400
@@ -13,14 +14,25 @@
 #define TASK_BOT_INIT 7300
 #define TASK_BOT_CRAFT 7600
 #define TASK_BOT_TRADE_REPLY 8100
+#define TASK_BOT_EQUIP 8400
+#define MAX_EQUIP_TRIES 60
+#define TASK_BOT_DRESS 8700
+#define TASK_SAVE_BOTS 9000
+#define TASK_BOT_UPGRADE 9100
+#define SKIN_LIMIT 5          // ca in csgoclassy: cel mult 5 bucati din acelasi skin, iar upgrade-ul cere exact 5
 
 native force_user_login(id);
 native get_user_scraps(id);
 native get_user_cases(id);
 native get_user_keys(id);
+native set_user_scraps(id, amount);
+native set_user_cases(id, amount);
+native set_user_keys(id, amount);
 native get_user_money(id);
 native set_user_money(id, amount);
 native get_user_skins(id, skinid);
+native set_user_skins(id, skinid, amount, stattrak);   // al 4-lea parametru conteaza: fara el csgoclassy strica StatTrak-ul
+native ipnet_hltv_skin(const model[], body);   // ipnet_hltvskins: skinul se vede exact pe HLTV
 native getWeaponSkinId(id, weaponid);
 native is_user_logged(id);
 
@@ -63,6 +75,24 @@ new g_SkinHandler = -1;
 new g_SkinCount;
 new g_SkinWeapon[MAX_SKINS];
 new g_SkinCost[MAX_SKINS];
+new g_SkinModel[MAX_SKINS][80];
+new g_SkinBody[MAX_SKINS];
+new bool:g_NoHltv;
+new g_DressWeapon[33];
+
+// IP-NET 2.8: csgoclassy nu salveaza inventarul botilor (client_disconnected iese la boti), asa ca se pierdea
+// la fiecare schimbare de harta. Il tinem aici, dupa numele botului, si in data/ipnet_botskins.txt.
+new Trie:g_Saved;
+new bool:g_Restored[33];
+
+// IP-NET 2.9: skinurile pe care botul le-a facut StatTrak prin upgrade (csgoclassy nu are native de citit asta)
+new bool:g_BotStt[33][MAX_SKINS];
+new bool:g_UpgradeRefused[33][MAX_SKINS];
+new g_UpgradeCount;
+new g_SaveFile[160];
+
+// Ordinea in care botul isi pune skinurile: intai armele folosite cel mai des
+new const g_DressOrder[] = { CSW_AK47, CSW_M4A1, CSW_AWP, CSW_USP, CSW_GLOCK18, CSW_DEAGLE, CSW_FAMAS, CSW_GALIL, CSW_KNIFE };
 new g_LastTradeOffer[33];
 new g_LastCoinflipOffer[33];
 new g_LastGift[33];
@@ -79,7 +109,6 @@ new g_JackpotAlreadyJoined[33];
 new g_DailyMenuShown[33];
 new g_MenuSequence[33];
 new g_LastContract[33];
-new g_LastUpgrade[33];
 new g_LastJackpotJoin[33];
 new g_OldInventory[33][MAX_SKINS];
 new g_CvarEnabled;
@@ -91,8 +120,14 @@ new g_CvarDustbinMaxCost;
 new g_CvarContractMaxCost;
 new g_CvarDebug;
 new g_InitTries[33];
+new g_PendingSkin[33];
+new g_EquipTries[33];
 new g_LastAction[33];
 new g_LastGlobalAction;
+new g_BotGap[33];          // IP-NET 2.4: pauza proprie a fiecarui bot, ca sa nu mearga toti in acelasi ritm
+new g_NextGlobalAction;    // cand are voie urmatorul bot, cu pauza variabila
+new g_EventNext[13];        // de cand are voie alt bot la acelasi mic eveniment
+new g_LastActionKind = -1; // ce a facut botul de dinainte, ca urmatorul sa faca altceva
 new g_CvarMinGap;
 new g_CvarGlobalGap;
 
@@ -179,6 +214,144 @@ public plugin_cfg()
     }
 
     LoadSkinWeaponIds();
+    LoadSavedBots();
+    set_task(30.0, "SaveBots", TASK_SAVE_BOTS, .flags = "b");
+    set_task(10.0, "UpgradeBots", TASK_BOT_UPGRADE, .flags = "b");
+}
+
+// Fisierul: prima linie = numarul de skinuri din csgoclassy.ini, apoi "nume" "scraps cutii chei skin:bucati ..."
+LoadSavedBots()
+{
+    g_Saved = TrieCreate();
+    get_datadir(g_SaveFile, charsmax(g_SaveFile));
+    add(g_SaveFile, charsmax(g_SaveFile), "/ipnet_botskins.txt");
+    new f = fopen(g_SaveFile, "rt");
+    if (!f)
+    {
+        return;
+    }
+    static line[1100], data[1024];
+    new name[32];
+    fgets(f, line, charsmax(line));
+    if (str_to_num(line) != g_SkinCount)
+    {
+        // Lista de skinuri s-a schimbat, numerele nu mai corespund
+        fclose(f);
+        log_amx("[bot] ipnet_botskins.txt este pentru alta lista de skinuri, nu il folosesc");
+        return;
+    }
+    while (!feof(f))
+    {
+        fgets(f, line, charsmax(line));
+        trim(line);
+        if (parse(line, name, charsmax(name), data, charsmax(data)) == 2)
+        {
+            TrieSetString(g_Saved, name, data);
+        }
+    }
+    fclose(f);
+}
+
+bool:BotKey(id, name[], len)
+{
+    get_user_name(id, name, len);
+    replace_all(name, len, "^"", "'");
+    return name[0] != 0;
+}
+
+RestoreBot(id)
+{
+    if (g_Restored[id])
+    {
+        return;
+    }
+    g_Restored[id] = true;
+    static data[1024], part[16], amount[8], stt[4];
+    new name[32], field;
+    if (!g_Saved || !BotKey(id, name, charsmax(name)) || !TrieGetString(g_Saved, name, data, charsmax(data)))
+    {
+        return;
+    }
+    while (data[0])
+    {
+        strtok(data, part, charsmax(part), data, charsmax(data), ' ');
+        new value = str_to_num(part);
+        switch (field++)
+        {
+            case 0: if (value > get_user_scraps(id)) set_user_scraps(id, value);
+            case 1: if (value > get_user_cases(id)) set_user_cases(id, value);
+            case 2: if (value > get_user_keys(id)) set_user_keys(id, value);
+            default:
+            {
+                new skin[8];
+                strtok(part, skin, charsmax(skin), amount, charsmax(amount), ':');
+                value = str_to_num(skin);
+                // 2.9: "skin:bucati:1" = StatTrak. Fisierele vechi au doar "skin:bucati".
+                new have[8];
+                strtok(amount, have, charsmax(have), stt, charsmax(stt), ':');
+                if (0 <= value < g_SkinCount && str_to_num(have) > 0)
+                {
+                    g_BotStt[id][value] = str_to_num(stt) == 1;
+                    if (g_BotStt[id][value] || str_to_num(have) > get_user_skins(id, value))
+                    {
+                        SetBotSkins(id, value, max(str_to_num(have), get_user_skins(id, value)));
+                    }
+                }
+            }
+        }
+    }
+}
+
+public SaveBots()
+{
+    static data[1024];
+    new name[32], bool:any;
+    for (new id = 1; id <= 32; id++)
+    {
+        if (!g_Restored[id] || !is_user_connected(id) || !is_user_bot(id) || !is_user_logged(id) || !BotKey(id, name, charsmax(name)))
+        {
+            continue;
+        }
+        new len = formatex(data, charsmax(data), "%d %d %d", get_user_scraps(id), get_user_cases(id), get_user_keys(id));
+        for (new i = 0; i < g_SkinCount && len < charsmax(data) - 12; i++)
+        {
+            new have = get_user_skins(id, i);
+            if (have > 0)
+            {
+                len += formatex(data[len], charsmax(data) - len, g_BotStt[id][i] ? " %d:%d:1" : " %d:%d", i, have);
+            }
+            else
+            {
+                g_BotStt[id][i] = false;
+            }
+        }
+        TrieSetString(g_Saved, name, data);
+        any = true;
+    }
+    if (!any)
+    {
+        return;
+    }
+    new tmp[170];
+    formatex(tmp, charsmax(tmp), "%s.tmp", g_SaveFile);
+    new f = fopen(tmp, "wt");
+    if (!f)
+    {
+        return;
+    }
+    fprintf(f, "%d^n", g_SkinCount);
+    new TrieIter:it = TrieIterCreate(g_Saved);
+    while (!TrieIterEnded(it))
+    {
+        TrieIterGetKey(it, name, charsmax(name));
+        TrieIterGetString(it, data, charsmax(data));
+        fprintf(f, "^"%s^" ^"%s^"^n", name, data);
+        TrieIterNext(it);
+    }
+    TrieIterDestroy(it);
+    fclose(f);
+    delete_file(g_SaveFile);
+    rename_file(tmp, g_SaveFile, 1);
 }
 
 public OnShowMenu(messageId, messageDest, id)
@@ -226,11 +399,17 @@ public client_putinserver(id)
         g_BotListedSkin[id] = -1;
         g_TradeReplyPending[id] = 0;
         g_TradeReplyAttempts[id] = 0;
-        remove_task(TASK_BOT_INIT + id);
+        remove_task(TASK_BOT_INIT + id), remove_task(TASK_BOT_DRESS + id);
         remove_task(TASK_BOT_CRAFT + id);
+        remove_task(TASK_BOT_EQUIP + id);
 
+        g_Restored[id] = false;
+        ClearStt(id);
+        g_EquipTries[id] = 0;
         g_InitTries[id] = 0;
-        g_LastAction[id] = 0;
+        // IP-NET 2.4: fiecare bot porneste din alt punct al pauzei lui, nu toti odata dupa schimbarea hartii.
+        g_BotGap[id] = PickBotGap();
+        g_LastAction[id] = get_systime() - random_num(0, g_BotGap[id]);
         set_task(0.1, "InitBot", TASK_BOT_INIT + id);
         set_task(3.0, "InitBot", TASK_BOT_INIT + id);
     }
@@ -238,12 +417,51 @@ public client_putinserver(id)
 
 public client_disconnected(id)
 {
-    remove_task(TASK_BOT_INIT + id);
+    remove_task(TASK_BOT_INIT + id), remove_task(TASK_BOT_DRESS + id);
     remove_task(TASK_BOT_CRAFT + id);
     remove_task(TASK_BOT_TRADE_REPLY + id);
+    remove_task(TASK_BOT_EQUIP + id);
+    g_Restored[id] = false;
+    ClearStt(id);
     g_BotListedSkin[id] = -1;
     g_TradeReplyPending[id] = 0;
     g_TradeReplyAttempts[id] = 0;
+}
+
+ClearStt(id)
+{
+    for (new i = 0; i < MAX_SKINS; i++)
+    {
+        g_BotStt[id][i] = false;
+        g_UpgradeRefused[id][i] = false;
+    }
+}
+
+// Singurul loc care scrie skinurile botului: niciodata peste limita si fara sa piarda StatTrak-ul.
+SetBotSkins(id, skin, amount)
+{
+    amount = clamp(amount, 0, SKIN_LIMIT);
+    if (!amount)
+    {
+        g_BotStt[id][skin] = false;
+    }
+    set_user_skins(id, skin, amount, g_BotStt[id][skin] ? 1 : 0);
+}
+
+// Cand un bot strange 5 bucati din acelasi skin, face upgrade la StatTrak (mort, ca la celelalte meniuri).
+public UpgradeBots()
+{
+    if (!get_pcvar_num(g_CvarEnabled))
+    {
+        return;
+    }
+    for (new id = 1; id <= 32; id++)
+    {
+        if (g_Restored[id] && is_user_connected(id) && is_user_bot(id) && !is_user_alive(id) && is_user_logged(id))
+        {
+            TryUpgradeSkin(id);
+        }
+    }
 }
 
 public plugin_end()
@@ -288,12 +506,140 @@ public InitBot(taskid)
     }
 
     ScheduleBotActivity(id);
+    g_DressWeapon[id] = 0;
+    remove_task(TASK_BOT_DRESS + id);
+    set_task(random_float(8.0, 40.0), "TaskDress", TASK_BOT_DRESS + id);
     TryRespondToHumanRequest(id);
+}
+
+// IP-NET 2.6: dupa login botul isi pune skinurile pe care le are deja, cate o arma la cateva secunde.
+// Daca la o arma are doar skinuri care nu se vad pe HLTV, schimba unul cu unul din lista.
+public TaskDress(taskid)
+{
+    new id = taskid - TASK_BOT_DRESS;
+    if (!is_user_connected(id) || !is_user_bot(id) || !is_user_logged(id) || !get_pcvar_num(g_CvarEnabled))
+    {
+        return;
+    }
+    RestoreBot(id);
+    for (new i = g_DressWeapon[id]; i < sizeof g_DressOrder; i++)
+    {
+        new skin = PickSkinForWeapon(id, g_DressOrder[i]);
+        if (skin < 0)
+        {
+            continue;
+        }
+        g_DressWeapon[id] = i + 1;
+        set_task(random_float(3.0, 7.0), "TaskDress", taskid);
+        EquipOwnedSkin(id, skin);
+        return;
+    }
+    g_DressWeapon[id] = sizeof g_DressOrder;
+}
+
+// Skinul de pus la arma asta, sau -1 daca nu are, ori are deja unul bun
+PickSkinForWeapon(id, weapon)
+{
+    new selected = getWeaponSkinId(id, weapon);
+    if (0 <= selected < g_SkinCount && IsVisibleSkin(selected))
+    {
+        return -1;
+    }
+    new owned = -1, bool:canSwap = false;
+    new start = random_num(0, max(0, g_SkinCount - 1));
+    for (new offset = 0; offset < g_SkinCount; offset++)
+    {
+        new i = (start + offset) % g_SkinCount;
+        if (g_SkinWeapon[i] != weapon)
+        {
+            continue;
+        }
+        new bool:ok = IsVisibleSkin(i);
+        canSwap = canSwap || ok;
+        if (get_user_skins(id, i) <= 0)
+        {
+            continue;
+        }
+        if (ok)
+        {
+            return i;
+        }
+        owned = i;
+    }
+    if (!canSwap)
+    {
+        return -1;
+    }
+    if (owned < 0)
+    {
+        owned = FindSpareSkin(id);
+    }
+    return owned >= 0 ? SwapToWeapon(id, owned, weapon) : -1;
+}
+
+// IP-NET 2.7: un skin pe care botul il are degeaba: al doilea la aceeasi arma sau la o arma fara skinuri vizibile.
+// Numarul total de skinuri al botului ramane acelasi.
+FindSpareSkin(id)
+{
+    new total[32], bool:shown[32];
+    for (new i = 0; i < g_SkinCount; i++)
+    {
+        new w = g_SkinWeapon[i];
+        if (w < 1 || w > 30)
+        {
+            continue;
+        }
+        total[w] += max(0, get_user_skins(id, i));
+        shown[w] = shown[w] || IsVisibleSkin(i);
+    }
+    new start = random_num(0, max(0, g_SkinCount - 1));
+    for (new offset = 0; offset < g_SkinCount; offset++)
+    {
+        new i = (start + offset) % g_SkinCount;
+        new w = g_SkinWeapon[i], have = get_user_skins(id, i);
+        if (w < 1 || w > 30 || have <= 0)
+        {
+            continue;
+        }
+        if (g_BotStt[id][i] && have < 2)
+        {
+            continue;   // nu da la schimb singurul StatTrak
+        }
+        if (shown[w] && total[w] < 2)
+        {
+            continue;
+        }
+        if (have > 1 || getWeaponSkinId(id, w) != i)
+        {
+            return i;
+        }
+    }
+    return -1;
+}
+
+SwapToWeapon(id, skin, weapon)
+{
+    new list[MAX_SKINS], count;
+    for (new i = 0; i < g_SkinCount; i++)
+    {
+        if (g_SkinWeapon[i] == weapon && IsVisibleSkin(i) && get_user_skins(id, i) < SKIN_LIMIT)
+        {
+            list[count++] = i;
+        }
+    }
+    if (!count)
+    {
+        return -1;
+    }
+    new pick = list[random_num(0, count - 1)];
+    SetBotSkins(id, skin, get_user_skins(id, skin) - 1);
+    SetBotSkins(id, pick, get_user_skins(id, pick) + 1);
+    return pick;
 }
 
 public CmdBotStatus()
 {
-    new bots, logged, active;
+    new bots, logged, active, stt, full, refused, name[32], line[160];
     for (new id = 1; id <= 32; id++)
     {
         if (!is_user_connected(id) || !is_user_bot(id))
@@ -309,9 +655,27 @@ public CmdBotStatus()
         {
             active++;
         }
+        // Ce are botul: cate skinuri in total si numarul skinului pus la fiecare arma
+        new owned;
+        for (new i = 0; i < g_SkinCount; i++)
+        {
+            new have = get_user_skins(id, i);
+            owned += max(0, have);
+            stt += (have > 0 && g_BotStt[id][i]) ? 1 : 0;
+            full += have >= SKIN_LIMIT ? 1 : 0;
+            refused += g_UpgradeRefused[id][i] ? 1 : 0;
+        }
+        get_user_name(id, name, charsmax(name));
+        line[0] = 0;
+        for (new i = 0; i < sizeof g_DressOrder; i++)
+        {
+            format(line, charsmax(line), "%s %d", line, getWeaponSkinId(id, g_DressOrder[i]));
+        }
+        server_print("[bot] %s | are %d | ak m4 awp usp glock deagle famas galil cutit:%s", name, owned, line);
     }
     server_print("[YaPB Classy] boti %d, logati %d, cu activitate %d", bots, logged, active);
     log_amx("[bot] status: boti %d, logati %d, cu activitate %d", bots, logged, active);
+    server_print("[bot] StatTrak: %d skinuri, %d upgrade-uri pe harta asta, %d skinuri cu 5 bucati, %d refuzate", stt, g_UpgradeCount, full, refused);
     return PLUGIN_HANDLED;
 }
 
@@ -374,6 +738,12 @@ public CraftForBot(taskid)
         return;
     }
 
+    if (!g_Restored[id])
+    {
+        set_task(10.0, "CraftForBot", taskid);
+        return;
+    }
+
     // IP-NET 2.2: botul deschide meniurile Classy doar cand e mort (ca un jucator
     // care asteapta runda urmatoare) si fara abuz: pauza minima per bot si intre boti.
     if (is_user_alive(id))
@@ -382,25 +752,45 @@ public CraftForBot(taskid)
         return;
     }
     new now = get_systime();
-    new minGap = get_pcvar_num(g_CvarMinGap);
-    if (g_LastAction[id] && now - g_LastAction[id] < minGap)
+    if (now - g_LastAction[id] < g_BotGap[id])
     {
-        set_task(float(minGap - (now - g_LastAction[id])) + random_float(1.0, 10.0), "CraftForBot", taskid);
+        set_task(float(g_BotGap[id] - (now - g_LastAction[id])) + random_float(1.0, 25.0), "CraftForBot", taskid);
         return;
     }
-    if (now - g_LastGlobalAction < get_pcvar_num(g_CvarGlobalGap))
+    if (now < g_NextGlobalAction || now - g_LastGlobalAction < get_pcvar_num(g_CvarGlobalGap))
     {
-        set_task(random_float(4.0, 12.0), "CraftForBot", taskid);
+        set_task(random_float(4.0, 20.0), "CraftForBot", taskid);
         return;
     }
     g_LastAction[id] = now;
     g_LastGlobalAction = now;
+    new globalGap = max(get_pcvar_num(g_CvarGlobalGap), 1);
+    g_NextGlobalAction = now + random_num(globalGap, globalGap * 2);
+    g_BotGap[id] = PickBotGap();
 
     ScheduleBotActivity(id);
 
     // Actiuni Classy cu risc redus: giveaway, recompensa zilnica si tombola.
     // Tombola este aleasa numai cand botul pastreaza de trei ori costul ca rezerva.
+    // IP-NET 2.4: nu repeta actiunea botului de dinainte (doi boti la rand fac lucruri diferite).
     new choice = random_num(0, 99);
+    for (new i = 0; i < 6 && ActionKind(choice) == g_LastActionKind; i++)
+    {
+        choice = random_num(0, 99);
+    }
+    g_LastActionKind = ActionKind(choice);
+
+    // IP-NET 2.4: la micile evenimente (giveaway, recompensa zilnica, tombola, ruleta, coinflip,
+    // jackpot) botii intra pe sarite: cam unul din doi sare peste, iar intre doi boti la acelasi
+    // eveniment trec 1-3 minute.
+    if (IsMiniEvent(g_LastActionKind))
+    {
+        if (now < g_EventNext[g_LastActionKind] || random_num(0, 99) < 50)
+        {
+            return;
+        }
+        g_EventNext[g_LastActionKind] = now + random_num(60, 180);
+    }
     if (get_pcvar_num(g_CvarDebug))
     {
         log_amx("[bot] %d actiune %d (bani %d, scraps %d, cutii %d, chei %d)", id, choice, get_user_money(id), get_user_scraps(id), get_user_cases(id), get_user_keys(id));
@@ -527,6 +917,8 @@ public CraftForBot(taskid)
 
     if (craftedSkin >= 0)
     {
+        craftedSkin = SwapForVisibleSkin(id, craftedSkin);
+        TryUpgradeSkin(id);
         EquipOwnedSkin(id, craftedSkin);
     }
 }
@@ -618,7 +1010,7 @@ FindCheapOwnedSkin(id)
     for (new skin = 0; skin < g_SkinCount; skin++)
     {
         if (get_user_skins(id, skin) == 1 && g_SkinCost[skin] > 0 && g_SkinCost[skin] <= maxCost
-            && skin != g_BotListedSkin[id])
+            && skin != g_BotListedSkin[id] && !g_BotStt[id][skin])
         {
             candidates[count++] = skin;
         }
@@ -689,7 +1081,7 @@ bool:TryOfferCoinflip(id)
     for (new skin = 0; skin < g_SkinCount; skin++)
     {
         if (get_user_skins(id, skin) == 1 && g_SkinCost[skin] > 0 && g_SkinCost[skin] <= maxCost
-            && skin != g_BotListedSkin[id])
+            && skin != g_BotListedSkin[id] && !g_BotStt[id][skin])
         {
             skins[skinCount++] = skin;
         }
@@ -751,7 +1143,7 @@ bool:TryJoinJackpot(id)
     for (new skin = 0; skin < g_SkinCount; skin++)
     {
         if (get_user_skins(id, skin) == 1 && g_SkinCost[skin] > 0 && g_SkinCost[skin] <= maxCost
-            && skin != g_BotListedSkin[id])
+            && skin != g_BotListedSkin[id] && !g_BotStt[id][skin])
         {
             candidates[count++] = skin;
         }
@@ -814,7 +1206,7 @@ bool:TrySignContract(id)
     for (new skin = 0; skin < g_SkinCount; skin++)
     {
         if (get_user_skins(id, skin) == 1 && g_SkinCost[skin] > 0 && g_SkinCost[skin] <= maxCost
-            && skin != g_BotListedSkin[id])
+            && skin != g_BotListedSkin[id] && !g_BotStt[id][skin])
         {
             candidates[count++] = skin;
         }
@@ -877,16 +1269,11 @@ bool:TrySignContract(id)
 
 bool:TryUpgradeSkin(id)
 {
-    new now = get_systime();
-    if (now - g_LastUpgrade[id] < CONTRACT_COOLDOWN)
-    {
-        return false;
-    }
     new selected = -1;
     for (new skin = 0; skin < g_SkinCount; skin++)
     {
-        if (get_user_skins(id, skin) >= 5 && g_SkinCost[skin] > 0
-            && g_SkinCost[skin] <= get_pcvar_num(g_CvarContractMaxCost))
+        if (get_user_skins(id, skin) >= SKIN_LIMIT && !g_BotStt[id][skin] && !g_UpgradeRefused[id][skin]
+            && skin != g_BotListedSkin[id])
         {
             selected = skin;
             break;
@@ -897,10 +1284,11 @@ bool:TryUpgradeSkin(id)
         return false;
     }
 
-    g_LastUpgrade[id] = now;
     new weapon = g_SkinWeapon[selected];
     g_UpgradeConfirmPending[id] = 0;
-    CallMainMenuAction(id, 5);
+    new mainMenu = menu_create("Classy main menu", "BotMenuDummy");
+    menu_additem(mainMenu, "Upgrade", "5", 0, -1);
+    CallTextMenuHandler(g_MainHandler, id, mainMenu, 0);
     CallMenuHandler(g_UpgradeIntroHandler, id, 1, -1, true);
 
     new weaponMenu = menu_create("Classy upgrade weapon", "BotMenuDummy");
@@ -928,9 +1316,19 @@ bool:TryUpgradeSkin(id)
     // only for a valid five-copy upgrade. Never confirm a rejected selection.
     if (!g_UpgradeConfirmPending[id])
     {
+        // Ori il are deja StatTrak din craft, ori meniul nu s-a deschis: nu mai incerca pana la harta urmatoare
+        g_UpgradeRefused[id][selected] = true;
         return false;
     }
+    g_UpgradeConfirmPending[id] = 0;
     CallMenuHandler(g_UpgradeConfirmHandler, id, 1, -1);
+    if (get_user_skins(id, selected) >= SKIN_LIMIT)
+    {
+        g_UpgradeRefused[id][selected] = true;
+        return false;
+    }
+    g_BotStt[id][selected] = true;
+    g_UpgradeCount++;
     return true;
 }
 
@@ -950,7 +1348,7 @@ bool:TrySellMarketSkin(id)
     for (new skin = 0; skin < g_SkinCount; skin++)
     {
         if (get_user_skins(id, skin) == 1 && g_SkinCost[skin] > 0 && g_SkinCost[skin] <= maxCost
-            && skin != g_BotListedSkin[id])
+            && skin != g_BotListedSkin[id] && !g_BotStt[id][skin])
         {
             candidates[count++] = skin;
         }
@@ -1008,7 +1406,7 @@ bool:TryDustForScraps(id)
     {
         // Consumă doar o singură piesă ieftină și numai când botului îi lipsesc scraps.
         if (get_user_skins(id, skin) == 1 && g_SkinCost[skin] > 0 && g_SkinCost[skin] <= maxCost
-            && skin != g_BotListedSkin[id])
+            && skin != g_BotListedSkin[id] && !g_BotStt[id][skin])
         {
             candidates[count++] = skin;
         }
@@ -1102,7 +1500,7 @@ bool:TryGiftHuman(id)
     {
         // Un cadou poate fi doar o piesa ieftina pe care botul o detine o singura data.
         if (get_user_skins(id, skin) == 1 && g_SkinCost[skin] > 0 && g_SkinCost[skin] <= maxCost
-            && skin != g_BotListedSkin[id])
+            && skin != g_BotListedSkin[id] && !g_BotStt[id][skin])
         {
             candidates[candidateCount++] = skin;
         }
@@ -1241,7 +1639,7 @@ bool:TryOfferSkinToHuman(id)
         // Oferă doar skinuri ieftine, cu o singură copie, ca să nu intre în
         // meniul special StatTrak și să nu riște un obiect valoros.
         if (get_user_skins(id, skin) == 1 && g_SkinCost[skin] > 0
-            && g_SkinCost[skin] <= get_pcvar_num(g_CvarTradeMaxCost) && skin != g_BotListedSkin[id])
+            && g_SkinCost[skin] <= get_pcvar_num(g_CvarTradeMaxCost) && skin != g_BotListedSkin[id] && !g_BotStt[id][skin])
         {
             candidates[candidateCount++] = skin;
         }
@@ -1372,6 +1770,33 @@ CallTextMenuHandler(handler, id, menu, item)
     }
 }
 
+// Pauza unui bot intre doua actiuni: de la valoarea din cvar pana la dublul ei, alta de fiecare data.
+PickBotGap()
+{
+    new gap = max(get_pcvar_num(g_CvarMinGap), 1);
+    return random_num(gap, gap * 2);
+}
+
+// Grupa actiunii alese in CraftForBot (aceleasi praguri).
+ActionKind(choice)
+{
+    static const limits[] = {12, 24, 34, 42, 52, 62, 68, 74, 82, 87, 93, 97};
+    for (new i = 0; i < sizeof(limits); i++)
+    {
+        if (choice < limits[i])
+        {
+            return i;
+        }
+    }
+    return sizeof(limits);
+}
+
+bool:IsMiniEvent(kind)
+{
+    // 0 giveaway, 1 recompensa zilnica, 2 tombola, 7 ruleta, 9 coinflip, 12 jackpot
+    return kind == 0 || kind == 1 || kind == 2 || kind == 7 || kind == 9 || kind == 12;
+}
+
 ScheduleBotActivity(id)
 {
     new Float:base = get_pcvar_float(g_CvarInterval);
@@ -1426,10 +1851,12 @@ LoadSkinWeaponIds()
 {
     new configDir[128], file[192], line[256];
     get_configsdir(configDir, charsmax(configDir));
-    formatex(file, charsmax(file), "%s/csgoclassy.ini", configDir);
+    formatex(file, charsmax(file), "%s/csgoclassy/csgoclassy.ini", configDir);
 
     new lineNumber = 0, length, bool:inSkins = false;
-    new weaponText[8], skinName[64], model[128], skinType[8], chance[8], cost[8], body[8];
+    // IP-NET 2.5: fisierul folosit de csgoclassy e in configs/csgoclassy/. Pana la 2.4 se citea alt fisier,
+    // cu alta ordine, asa ca botii alegeau skinul la arma gresita si ramaneau cu arma simpla.
+    new weaponText[8], skinName[64], model[128], chance[8], cost[8], body[8];
 
     while (read_file(file, lineNumber++, line, charsmax(line), length))
     {
@@ -1451,7 +1878,8 @@ LoadSkinWeaponIds()
             }
             continue;
         }
-        if (!inSkins || g_SkinCount >= MAX_SKINS)
+        // Doar liniile de skin (incep cu ghilimele), altfel numerotarea se decaleaza fata de csgoclassy.
+        if (!inSkins || line[0] != '"' || g_SkinCount >= MAX_SKINS)
         {
             continue;
         }
@@ -1460,7 +1888,6 @@ LoadSkinWeaponIds()
             weaponText, charsmax(weaponText),
             skinName, charsmax(skinName),
             model, charsmax(model),
-            skinType, charsmax(skinType),
             chance, charsmax(chance),
             cost, charsmax(cost),
             body, charsmax(body));
@@ -1469,6 +1896,8 @@ LoadSkinWeaponIds()
         {
             g_SkinWeapon[g_SkinCount] = str_to_num(weaponText);
             g_SkinCost[g_SkinCount] = str_to_num(cost);
+            copy(g_SkinModel[g_SkinCount], charsmax(g_SkinModel[]), model);
+            g_SkinBody[g_SkinCount] = str_to_num(body);
             g_SkinCount++;
         }
     }
@@ -1477,6 +1906,58 @@ LoadSkinWeaponIds()
     {
         log_amx("No skins were read from csgoclassy.ini; bots will craft but may not auto-equip.");
     }
+}
+
+bool:IsVisibleSkin(skin)
+{
+    // Fara ipnet_hltvskins toate skinurile sunt bune.
+    return g_NoHltv || ipnet_hltv_skin(g_SkinModel[skin], g_SkinBody[skin]) != 0;
+}
+
+// Botul poarta doar skinuri care se vad la fel pe HLTV: daca a craftat altul, il schimba cu unul din lista,
+// de preferat la aceeasi arma.
+SwapForVisibleSkin(id, skin)
+{
+    if (IsVisibleSkin(skin))
+    {
+        return skin;
+    }
+    new same[MAX_SKINS], sameCount, other[MAX_SKINS], otherCount;
+    for (new i = 0; i < g_SkinCount; i++)
+    {
+        if (!IsVisibleSkin(i) || get_user_skins(id, i) >= SKIN_LIMIT)
+        {
+            continue;
+        }
+        other[otherCount++] = i;
+        if (g_SkinWeapon[i] == g_SkinWeapon[skin])
+        {
+            same[sameCount++] = i;
+        }
+    }
+    if (!otherCount)
+    {
+        return skin;
+    }
+    new pick = sameCount ? same[random_num(0, sameCount - 1)] : other[random_num(0, otherCount - 1)];
+    SetBotSkins(id, skin, get_user_skins(id, skin) - 1);
+    SetBotSkins(id, pick, get_user_skins(id, pick) + 1);
+    return pick;
+}
+
+public plugin_natives()
+{
+    set_native_filter("NativeFilter");
+}
+
+public NativeFilter(const name[], index, trap)
+{
+    if (equal(name, "ipnet_hltv_skin"))
+    {
+        g_NoHltv = true;
+        return PLUGIN_HANDLED;
+    }
+    return PLUGIN_CONTINUE;
 }
 
 EquipOwnedSkin(id, preferredSkin)
@@ -1493,7 +1974,7 @@ EquipOwnedSkin(id, preferredSkin)
         for (new offset = 0; offset < g_SkinCount; offset++)
         {
             new candidate = (start + offset) % g_SkinCount;
-            if (get_user_skins(id, candidate) > 0)
+            if (get_user_skins(id, candidate) > 0 && IsVisibleSkin(candidate))
             {
                 skin = candidate;
                 break;
@@ -1510,6 +1991,20 @@ EquipOwnedSkin(id, preferredSkin)
     {
         return;
     }
+
+    // IP-NET 2.3: la skinurile M4A1 csgoclassy (SetUserSkin) scrie in arma din mana.
+    // Un bot mort nu are arma, iar set_member_s da eroare: echipam dupa ce reinvie.
+    if (weapon == CSW_M4A1 && (!is_user_alive(id) || !get_user_weapon(id)))
+    {
+        g_PendingSkin[id] = skin;
+        if (!task_exists(TASK_BOT_EQUIP + id) && g_EquipTries[id] < MAX_EQUIP_TRIES)
+        {
+            g_EquipTries[id]++;
+            set_task(5.0, "TaskEquipPending", TASK_BOT_EQUIP + id);
+        }
+        return;
+    }
+    g_EquipTries[id] = 0;
 
     // Intră prin opțiunea Inventar a meniului principal Classy.
     CallMainMenuAction(id, 0);
@@ -1545,6 +2040,16 @@ EquipOwnedSkin(id, preferredSkin)
     {
         menu_destroy(skinMenu);
     }
+}
+
+public TaskEquipPending(taskid)
+{
+    new id = taskid - TASK_BOT_EQUIP;
+    if (!is_user_connected(id) || !is_user_bot(id) || !is_user_logged(id) || !get_pcvar_num(g_CvarEnabled))
+    {
+        return;
+    }
+    EquipOwnedSkin(id, g_PendingSkin[id]);
 }
 
 public BotMenuDummy(id, menu, item)
