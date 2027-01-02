@@ -1,7 +1,7 @@
 #include <amxmodx>
 #include <amxmisc>
 #define PLUGIN  "YaPB Classy Player"
-#define VERSION "2.9"
+#define VERSION "2.9.1"
 #define AUTHOR  "Codex"
 #pragma dynamic 16384
 #define MAX_SKINS 450
@@ -101,7 +101,6 @@ new g_LastGift[33];
 new g_LastRaffleJoin[33];
 new g_LastDustbinUse[33];
 new g_BotListedSkin[33];
-new g_UpgradeConfirmPending[33];
 new g_ContractConfirmPending[33];
 new g_CFConfirmPending[33];
 new g_TradeReplyPending[33];
@@ -376,11 +375,7 @@ public OnShowMenu(messageId, messageDest, id)
     new menuText[512];
     g_MenuSequence[id]++;
     get_msg_arg_string(4, menuText, charsmax(menuText));
-    if (containi(menuText, "Do you confirm your Upgrade?") >= 0)
-    {
-        g_UpgradeConfirmPending[id] = 1;
-    }
-    else if (containi(menuText, "Do you confirm your Contract?") >= 0)
+    if (containi(menuText, "Do you confirm your Contract?") >= 0)
     {
         g_ContractConfirmPending[id] = 1;
     }
@@ -1301,33 +1296,28 @@ bool:TryUpgradeSkin(id)
 
     // Direct lista de skinuri din meniul Upgrade: meniurile de dinainte doar s-ar aduna in memorie,
     // fiindca un bot nu le inchide niciodata.
-    g_UpgradeConfirmPending[id] = 0;
     new skinMenu = menu_create("Classy upgrade skin", "BotMenuDummy");
     new skinText[8];
     num_to_str(selected, skinText, charsmax(skinText));
     menu_additem(skinMenu, "Upgrade skin", skinText, 0, -1);
     CallTextMenuHandler(g_UpgradeHandler, id, skinMenu, 0);
 
-    // The official handler rejects StatTrak skins and shows a confirmation menu
-    // only for a valid five-copy upgrade. Never confirm a rejected selection.
-    if (!g_UpgradeConfirmPending[id])
+    // 2.9.1: meniurile afisate de AMXX nu trec prin register_message, deci OnShowMenu nu le vede.
+    // Intrebam direct AMXX ce meniu are botul deschis. Classy refuza cu meniul Upgrade si accepta cu No/Yes.
+    new oldMenu, confirmMenu = -1, access, callback, info[4], answer[16];
+    player_menu_info(id, oldMenu, confirmMenu);
+    if (confirmMenu >= 0 && menu_items(confirmMenu) == 2)
+    {
+        menu_item_getinfo(confirmMenu, 1, access, info, charsmax(info), answer, charsmax(answer), callback);
+    }
+    if (containi(answer, "Yes") < 0)
     {
         // Ori il are deja StatTrak din craft, ori meniul nu s-a deschis: nu mai incerca pana la harta urmatoare
         g_UpgradeRefused[id][selected] = true;
         return false;
     }
-    g_UpgradeConfirmPending[id] = 0;
-    // Raspunde "Yes" chiar in meniul de confirmare deschis de Classy, care il si inchide.
-    new oldMenu, confirmMenu = -1;
-    player_menu_info(id, oldMenu, confirmMenu);
-    if (confirmMenu >= 0)
-    {
-        CallTextMenuHandler(g_UpgradeConfirmHandler, id, confirmMenu, 1);
-    }
-    else
-    {
-        CallMenuHandler(g_UpgradeConfirmHandler, id, 1, -1);
-    }
+    // Raspunde "Yes" chiar in meniul de confirmare, pe care Classy il si inchide.
+    CallTextMenuHandler(g_UpgradeConfirmHandler, id, confirmMenu, 1);
     if (get_user_skins(id, selected) >= SKIN_LIMIT)
     {
         g_UpgradeRefused[id][selected] = true;
